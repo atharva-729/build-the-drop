@@ -99,6 +99,7 @@ once per beat; an arc around the circle fills with the hold; the circle grows wi
 |---|---|
 | **Built-in beat** (`synth.js`) | Synthesised in code, A minor, Am–F–C–G. Six layers: drums, bass, chords, plucky arpeggio synth, lead melody, formant "choir" vocals. Tempo follows the shake interval. |
 | **Stems** | One file per layer (`drums`, `bass`, `chords`, `synth`, `melody`, `vocals`, any subset), all the same length. They play together, looping a section; each unlock fades the next stem in on the next bar line. When complete, the loop is released and the song plays on (put the loop before the drop, and the drop is the reward). |
+| **Named layers** | The same as stems, with your own layer names (`layers: [{name, file}, …]`). [`tools/make_layers.py`](tools/make_layers.py) makes six from any recording: Percussion (the hits, by harmonic/percussive separation), then the sustained sound split by pitch range into Bass, Chords, Middle, Melody and Sparkle. They add back up to the original exactly. Made for music that stem separators can't split (orchestral, acoustic). |
 | **One file** | Each unlock opens a low-pass filter a step (muffled → clear) and raises the volume. Layer chips read Level 1–6. |
 
 Songs are listed in [`songs.js`](songs.js). Audio files go in `media/` and are **never committed**.
@@ -107,6 +108,14 @@ Songs are listed in [`songs.js`](songs.js). Audio files go in `media/` and are *
 guitar, piano and other (`demucs -n htdemucs_6s song.mp3`). Map them onto the layers, e.g. `drums`, `bass`,
 `chords: piano`, `synth: other`, `melody: guitar`, `vocals`. Set `bpm`, `firstBeat` (seconds to the first downbeat)
 and `loopFrom`/`loopTo` (a section a few bars long, starting on a downbeat; the end snaps to whole bars).
+
+Demucs is built for pop: on an orchestral recording (tried: Offenbach's Can-Can) nearly everything lands in "other" and
+the drums, bass and vocals stems are close to silent. For music like that use
+`python tools/make_layers.py song.mp3 media/song --search 77 98 --beats 32 --bpm 161 --shake-beats 2`: it makes the
+six layers, finds the steadiest seamless loop in the search window (start on a strong beat, end matched to the start,
+fine-aligned on the waveform), prints the `songs.js` entry, and writes `preview-loop.wav` and `preview-build.wav`
+(the loop with layers added one at a time) to check by ear. `shakeBeats` sets the song's default shake interval in beats
+(2 beats at 162 bpm = one shake every 0.74 s).
 
 ### Transport
 
@@ -130,6 +139,7 @@ No Node needed: everything runs in Chrome (headless) or Python + Playwright with
 |---|---|---|
 | `tests/engine-test.html` | headless Chrome `--dump-dom` | Shake detector on simulated salt-shaker motion (random grips, sideways, gentle, too fast, too slow, lying still, walking); sync engine on simulated rooms of 1–100 phones; layer progression, drain, lobby, phones leaving, lost messages, speed |
 | `tests/synth-test.html` | `py tests/run_synth.py` | The built-in beat rendered offline: every layer sounds, loudness rises with each layer, no clipping, tempo changes land on bar lines |
+| `tests/songs_e2e.py` | `py tests/songs_e2e.py` | Stems, named layers (the Can-Can, if its files are in `media/`), one-file songs and the fallback when a file is missing |
 | `tests/e2e.py` | `py tests/e2e.py` | The real page on localhost through the real relay: stage starts, a phone page joins from the join address, synthetic shakes on the beat count as in sync, a layer unlocks by itself, Force next completes, the phone shows the layers, Fake room adds 60 phones, no page errors |
 | `tests/relay-load.html` | `py tests/run_load.py` | **Load test through the real public relay**: N simulated phones in one Chrome page, each on its own connection with a skewed clock, real clock sync and batching, plus a stage listener |
 | `tools/fake-phones.html` | open in a browser | Fills a real stage's room with N simulated phones (share in sync, timing wobble, joining over a period) |

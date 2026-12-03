@@ -197,12 +197,16 @@
   $("song").innerHTML = songs.map((s) => `<option value="${s.id}">${s.title}</option>`).join("");
   if (songs.some((s) => s.id === set.song)) $("song").value = set.song;
   $("song").onchange = async () => { set.song = $("song").value; save(); if (audio.ctx) await loadSong(); };
+  let lastSongId = null;
   async function loadSong() {
     const s = songs.find((x) => x.id === $("song").value) || songs[0];
     $("songNote").textContent = "loading…"; $("bGo").disabled = true;
     eng.reset();
     await audio.load(s, (t) => ($("songNote").textContent = t));
     audio.setClick(set.click);
+    // a song can suggest its shake interval in beats (applied when switching to it; the slider still rules after)
+    if (s.shakeBeats && s.bpm && s.id !== lastSongId && audio.kind !== "demo") set.shakeEvery = 60 / s.bpm * s.shakeBeats;
+    lastSongId = s.id;
     const got = audio.setShakeEvery(set.shakeEvery); set.shakeEvery = got; $("every").value = got;
     $("vEvery").textContent = `${got.toFixed(2)} s (${Math.round(60 / got)}/min)` + (audio.kind !== "demo" ? " · song tempo" : "");
     $("songNote").textContent = audio.error || (audio.kind === "demo" ? "Built-in beat: follows the shake interval." :

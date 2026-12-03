@@ -40,15 +40,19 @@
   AudioEngine.prototype.load = async function (song, onProgress) {
     this.stopAll();
     this.song = song; this.error = null;
-    this.kind = song.synth ? "demo" : song.stems ? "stems" : "mix";
+    this.kind = song.synth ? "demo" : (song.stems || song.layers) ? "stems" : "mix";
+    this.defs = null;
     try {
       if (this.kind === "stems") {
-        this.stems = {}; this.layerList = LAYERS.filter((n) => song.stems[n]);
+        // layers: [{ name, file }] in unlock order (any names), or stems: { drums, bass, ... } (standard names)
+        const defs = song.layers ? song.layers.map((l) => ({ key: l.name, name: l.name, file: l.file }))
+          : LAYERS.filter((n) => song.stems[n]).map((n) => ({ key: n, name: LAYER_NAMES[n], file: song.stems[n] }));
+        this.stems = {}; this.layerList = defs.map((d) => d.key);
         let k = 0;
-        for (const n of this.layerList) {
-          if (onProgress) onProgress(`loading ${n} (${++k}/${this.layerList.length})…`);
-          this.stems[n] = { buf: await this.fetchDecode(song.stems[n]) };
-        }
+        if (onProgress) onProgress(`loading ${defs.length} layers…`);
+        const bufs = await Promise.all(defs.map((d) => this.fetchDecode(d.file).then((b) => { if (onProgress) onProgress(`loaded ${++k}/${defs.length} layers…`); return b; })));
+        defs.forEach((d, i) => (this.stems[d.key] = { buf: bufs[i] }));
+        this.defs = defs;
       } else if (this.kind === "mix") {
         this.layerList = LAYERS.slice();
         if (onProgress) onProgress("loading song…");
@@ -56,7 +60,7 @@
       } else this.layerList = LAYERS.slice();
     } catch (e) {
       this.error = `Couldn't load "${song.title}": ${e.message}. Using the demo beat.`;
-      this.kind = "demo"; this.layerList = LAYERS.slice(); this.stems = null; this.mix = null;
+      this.kind = "demo"; this.layerList = LAYERS.slice(); this.stems = null; this.mix = null; this.defs = null;
     }
     this.setShakeEvery(this.shakeEvery);
   };
@@ -184,7 +188,10 @@
     if (this.ctx.getOutputTimestamp) { const o = this.ctx.getOutputTimestamp(); if (o && o.performanceTime > 0) { ct = o.contextTime; pt = o.performanceTime; } }
     return { epoch: pt + (g.t0 - ct) * 1000, period: this.shakeEvery * 1000, beat: g.beat * 1000 };
   };
-  AudioEngine.prototype.names = function () { return this.layerList.map((n) => this.kind === "mix" ? "Level " + (this.layerList.indexOf(n) + 1) : LAYER_NAMES[n]); };
+  AudioEngine.prototype.names = function () {
+    if (this.kind === "stems" && this.defs) return this.defs.map((d) => d.name);
+    return this.layerList.map((n, i) => this.kind === "mix" ? "Level " + (i + 1) : LAYER_NAMES[n]);
+  };
 
   root.AudioEngine = AudioEngine;
   root.musicBeatFor = musicBeatFor;
