@@ -1,0 +1,16 @@
+# Song audio stays on the laptop: never in the repo
+media/*
+!media/.gitkeep
+*.mp3
+*.m4a
+*.aac
+*.wav
+*.flac
+*.ogg
+*.webm
+
+# test output and private notes
+tests/out/
+HANDOFF*.md
+__pycache__/
+.DS_Store
