@@ -22,13 +22,15 @@
     { name: "D", root: 38, pad: [57, 62, 66, 69], arp: [69, 74, 78, 81, 86], vox: [69, 74, 78] },
   ];
   const ARP = [0, 1, 2, 4, 2, 3, 4, 3, 0, 1, 2, 4, 3, 2, 4, 1];   // index into chord.arp, per 16th
-  // The lead hook, 8 bars: per bar [16th step, midi note, length in 16ths]. 3-3-2-2-3-3 rhythm, call then answer.
-  const CALL1 = [[0, 76, 3], [3, 76, 3], [6, 78, 2], [8, 76, 2], [10, 73, 3], [13, 71, 3]];
-  const CALL2 = [[0, 73, 3], [3, 71, 3], [6, 68, 2], [8, 71, 6], [14, 73, 2]];
-  const ANS1 = [[0, 76, 3], [3, 76, 3], [6, 78, 2], [8, 76, 2], [10, 81, 3], [13, 80, 3]];
-  const ANS2 = [[0, 78, 3], [3, 76, 3], [6, 74, 2], [8, 76, 8]];
-  const ANS3 = [[0, 78, 3], [3, 80, 3], [6, 81, 10]];
-  const HOOK = [CALL1, CALL2, ANS1, ANS2, CALL1, CALL2, ANS1, ANS3];
+  // The lead hook, 8 bars: per bar [16th step, midi note, length in 16ths]. An octave above the arp (A5-F#6) so the two
+  // don't fight, almost all A-major pentatonic (fits every chord), syncopated 3-3-2-2-2-4 festival rhythm, call and answer.
+  const H_A = [[0, 88, 3], [3, 85, 3], [6, 83, 2], [8, 81, 2], [10, 83, 2], [12, 85, 4]];   // E C# B A B C#   (over A, F#m)
+  const H_E = [[0, 83, 3], [3, 83, 3], [6, 85, 2], [8, 83, 6], [14, 81, 2]];                // B B C# B . A    (over E)
+  const H_D = [[0, 90, 3], [3, 88, 3], [6, 85, 2], [8, 88, 8]];                             // F# E C# E       (over D)
+  const H_E2 = [[0, 83, 3], [3, 85, 3], [6, 88, 2], [8, 90, 4], [12, 88, 4]];               // B C# E F# E     (lifts)
+  const H_F2 = [[0, 85, 3], [3, 85, 3], [6, 88, 2], [8, 85, 2], [10, 83, 2], [12, 81, 4]];  // C# C# E C# B A
+  const H_END = [[0, 85, 3], [3, 83, 3], [6, 81, 10]];                                      // C# B A (home)
+  const HOOK = [H_A, H_E, H_A, H_D, H_A, H_E2, H_F2, H_END];
   // Vocal chops: [16th step, vowel, index into chord.vox, length in 16ths]. Odd bars end with a "hey!" shout.
   const CHOPS = [
     [[0, "a", 2, 2], [3, "o", 1, 2], [6, "o", 2, 2], [8, "a", 0, 2], [11, "a", 2, 3], [14, "o", 1, 2]],
@@ -42,7 +44,7 @@
     i: [[300, 1], [2300, 0.45], [3000, 0.25]],
   };
   // Per-layer output level and reverb / delay send amounts.
-  const LEVEL = { bass: 0.9, chords: 0.85, arp: 0.95, lead: 0.85, vocals: 0.8, drop: 1 };
+  const LEVEL = { bass: 0.9, chords: 0.85, arp: 0.95, lead: 1.1, vocals: 0.8, drop: 1 };
   const REVERB = { bass: 0, chords: 0.2, arp: 0.15, lead: 0.2, vocals: 0.35, drop: 0.15 };
   const DELAY = { bass: 0, chords: 0, arp: 0.3, lead: 0.22, vocals: 0.12, drop: 0.08 };
 
@@ -134,7 +136,7 @@
     const chordMid = [chain(out(1), "lowpass", 3400, 0.6)];
     const chordWide = [chain(out(1), "lowpass", 7000, 0.5, -0.7), chain(out(1), "lowpass", 7000, 0.5, 0.7)];
     const arpLP = [chain(out(2), "lowpass", 4200, 1.8, -0.4), chain(out(2), "lowpass", 4200, 1.8, 0.4)];
-    const leadLP = chain(out(3), "lowpass", 5200, 1);
+    const leadLP = chain(out(3), "lowpass", 9000, 0.7);
     const dropWide = [chain(out(DROP), "lowpass", 6500, 0.5, -0.7), chain(out(DROP), "lowpass", 6500, 0.5, 0.7)];
     const formant = {};   // one formant bank per vowel, shared by every chop
     ["a", "o"].forEach((v) => {
@@ -258,6 +260,7 @@
       }));
     };
 
+    let leadPrev = null;   // the lead's last note, for the glide into the next
     const V = {
       click(t, accent) { play(B.tick, clickBus, t, accent ? 1.6 : 1, accent ? 1.23 : 1); },   // a very quiet optional tick
       kick(t, big) { play(big ? B.kickBig : B.kick, drumBus, t, 1); },
@@ -287,17 +290,26 @@
         env(g, t, 0.7 * v, len, 0.003);
         x.connect(g); g.connect(arpLP[side]); x.start(t); x.stop(t + len + 0.03);
       },
-      lead(t, m, dur, v) {   // bright 3-saw lead (+ square an octave down) with delayed vibrato
-        const f = mtof(m), lfo = osc("sine", 5.6), depth = ctx.createGain(), g = ctx.createGain(), sg = gainNode(0.35);
-        depth.gain.setValueAtTime(0, t); depth.gain.linearRampToValueAtTime(0, t + Math.min(0.15, dur * 0.5));
-        depth.gain.linearRampToValueAtTime(18, t + Math.min(0.4, dur));
-        lfo.connect(depth);
-        hold(g, t, 0.11 * v, dur + 0.05, 0.006, 0.05);
-        const oscs = [-8, 0, 8].map((c) => { const o = osc("sawtooth", f, c); depth.connect(o.detune); o.connect(g); return o; });
-        const s = osc("square", f / 2); depth.connect(s.detune); s.connect(sg); sg.connect(g);
-        g.connect(leadLP);
-        const end = t + dur + 0.1;
-        oscs.concat([s, lfo]).forEach((n) => { n.start(t); n.stop(end); });
+      lead(t, m, dur, v) {
+        // Festival pluck-lead: 5 detuned saws + a soft square an octave down, through a per-note low-pass whose
+        // envelope snaps open and settles (the "pluck"), a short glide from the previous note, no vibrato wobble.
+        const f = mtof(m), g = ctx.createGain(), lp = ctx.createBiquadFilter(), sg = gainNode(0.22);
+        const from = leadPrev && t - leadPrev.end < 0.08 ? mtof(leadPrev.m) : f;   // legato: glide in from the last note
+        leadPrev = { m, end: t + dur };
+        lp.type = "lowpass"; lp.Q.value = 2.2;
+        lp.frequency.setValueAtTime(1400, t);
+        lp.frequency.exponentialRampToValueAtTime(7800, t + 0.006);
+        lp.frequency.exponentialRampToValueAtTime(3000, t + Math.min(0.28, dur * 0.9));
+        hold(g, t, 0.1 * v, dur + 0.03, 0.004, 0.07);
+        const oscs = [-14, -7, 0, 7, 14].map((c) => {
+          const o = osc("sawtooth", f, c);
+          if (from !== f) { o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.03); }
+          o.connect(lp); return o;
+        });
+        const s = osc("square", f / 2); s.connect(sg); sg.connect(lp);
+        lp.connect(g); g.connect(leadLP);
+        const end = t + dur + 0.12;
+        oscs.concat([s]).forEach((n) => { n.start(t); n.stop(end); });
       },
       bigLead(t, m, dur) {   // the drop: wide supersaw on the hook, plus an octave below
         stack(dropWide, t, [m], [-28, -14, 0, 14, 28], dur + 0.05, 0.075, 0.004, 0.05);
