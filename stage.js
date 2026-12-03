@@ -11,7 +11,7 @@
   $("sVer").textContent = "Build the Drop " + VERSION;
 
   // ---------- settings (remembered on this laptop) ----------
-  const KEYS = ["shakeEvery", "syncShare", "windowMs", "tempoTol", "holdSec", "drain", "beatPulse"];
+  const KEYS = ["shakeEvery", "syncShare", "windowMs", "tempoTol", "holdSec", "autoSec", "beatPulse"];
   const SET_V = 2;   // bump to drop settings remembered from an older version
   const set = {}; KEYS.forEach((k) => (set[k] = CFG[k])); set.click = false; set.song = "demo";
   try { const st = JSON.parse(localStorage.getItem("btd.settings") || "{}"); if (st.v === SET_V) Object.assign(set, st); } catch {}
@@ -190,9 +190,8 @@
     if (audio.state === "off" && !eng.running) msg = "Press <b>Start sound</b> (host panel, or the H key)";
     else if (eng.complete) msg = "Complete! 🎉 Everyone, you built it.";
     else if (!eng.running) msg = a.alive ? `Practise: shake down on every kick drum · host presses Go` : "Scan the code to join";
-    else if (a.inZone) msg = `<b>Hold it!</b> ${Math.max(0, set.holdSec - eng.hold).toFixed(1)} s to ${audio.names()[eng.layers] || "the end"}`;
-    else if (!a.alive) msg = "Waiting for phones…";
-    else msg = `Need ${Math.round(set.syncShare * 100)}% of the room in sync · shake on the beat, together!`;
+    else if (a.inZone) msg = `<b>In sync: full speed!</b> ${audio.names()[eng.layers] || "Next"} in ${Math.ceil(eng.eta())} s`;
+    else msg = `${audio.names()[eng.layers] || "Next"} in ${Math.ceil(eng.eta())} s · shake on the beat together to speed it up!`;
     $("bigMsg").innerHTML = msg;
     renderLayersProgress();
     const real = a.list.filter((x) => !x.fake);
@@ -242,7 +241,7 @@
   bindRange("win", "windowMs", (v) => v + " ms");
   bindRange("tol", "tempoTol", (v) => Math.round(v * 100) + "%");
   bindRange("hold", "holdSec", (v) => v + " s");
-  bindRange("drain", "drain", (v) => v === 0 ? "never" : v + "× speed");
+  bindRange("auto", "autoSec", (v) => v + " s");
   $("pulse").checked = set.beatPulse; $("pulse").onchange = () => { set.beatPulse = $("pulse").checked; save(); heartbeat(); };
   $("click").checked = set.click; $("click").onchange = () => { set.click = $("click").checked; audio.setClick(set.click); save(); };
 

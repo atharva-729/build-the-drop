@@ -6,8 +6,9 @@ Everyone scans a QR code on the big screen and shakes their phone like a salt sh
 shows a glowing circle, with every phone as a dot around it, placed by *when* in the beat that phone shakes. When
 enough of the room shakes together (the dots bunch up) and holds it for a few seconds, the next layer of the song
 comes in. The built-in track is a happy, festival-style EDM anthem: it starts with **drums** (the kick is the beat to
-shake on), then **bass → chords → arp → lead → vocals → THE DROP**. Each layer grows the circle. Lose the sync and the
-progress drains away.
+shake on), then **bass → chords → arp → lead → vocals → THE DROP**. Each layer grows the circle. The song always moves
+forward: with no sync the next layer still comes after 30 s, and the more the room shakes together, the faster it goes
+(one layer every 6 s when the room is in sync).
 
 - Works with **any song**: a song split into layer files (stems) gives the real layer-by-layer build; a single song file
   works too (each layer opens the sound a step). A built-in synthesised loop means it runs with no audio file at all.
@@ -59,8 +60,8 @@ All in the host panel, remembered on the laptop. Defaults are in [`config.js`](c
 | Room in sync needed | 60% | Share of the room (phones heard from in the last 6 s) that must be in sync. Idle phones count against it. |
 | Sync window ± | 90 ms | A phone is in sync if its shakes land within this of the room's sync point. |
 | Tempo tolerance ± | 25% | How far off the target interval a phone's shaking may be. |
-| Hold to unlock | 6 s | How long the room must stay in sync for the next layer. |
-| When sync breaks, drain | 0.5× | How fast banked progress drains when sync breaks (0 = keeps it, 3 = nearly instant reset). |
+| In sync, next layer every | 6 s | How fast layers come while the room is in sync (the fastest it goes). |
+| Without sync, next layer after | 30 s | The song moves on regardless: with no sync at all, the next layer comes after this long. Partial sync goes up to twice as fast; a room at the target goes at full speed. |
 | Phones flash the beat | on | Each phone's ring flashes on the beat (shared clock). Makes sync much easier; turn off for a harder game. |
 | Metronome click | off | An optional soft tick on the beat (the drums already carry it). |
 
@@ -114,7 +115,8 @@ Every 100 ms, for each phone, using its shakes from the last 4 s:
 - **Room sync point** = the timing where the most on-tempo phones agree (the biggest cluster within the window), not
   the plain average, so a room half in sync isn't dragged off by the other half.
 - **In sync** = on tempo and within ±window of the sync point. **Score** = in sync ÷ phones heard from lately.
-- While the score is at or above the target, the hold fills; a full hold unlocks the next layer. Otherwise it drains.
+- Progress towards the next layer always moves: at full speed (a layer every 6 s) while the score is at or above the
+  target, partly faster with partial sync, and at the slow baseline (a layer every 30 s) with none. It never goes back.
 - Before **Go!**, all this is measured and shown (practice) but nothing unlocks.
 
 On screen: each phone is a dot on the ring at its timing (green in sync, yellow on tempo but off the group, grey not

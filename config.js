@@ -3,15 +3,15 @@
 (function (root) {
   "use strict";
   root.CONFIG = {
-    VERSION: "v1.3",
+    VERSION: "v1.4",
 
     // ---- the game (host panel) ----
     shakeEvery: 0.48,     // * seconds between shakes people should hit (0.48 = 125 a minute). The built-in beat follows it.
     syncShare: 0.6,       // * share of the room (phones heard from lately) that must be in sync
     windowMs: 90,         // * a phone is "in sync" if its shakes land within ± this many ms of the biggest group's
     tempoTol: 0.25,       // * a phone's shake interval may be off the target by this fraction (0.25 = ±25%)
-    holdSec: 6,           // * seconds the room must stay in sync to unlock the next layer
-    drain: 0.5,           // * when sync breaks, progress drains at this many seconds per second (0 = keeps, 9 = resets)
+    holdSec: 6,           // * seconds per layer while the room is in sync (the fastest it goes)
+    autoSec: 30,          // * with no sync at all, the next layer still comes after this many seconds (sync speeds it up)
     beatPulse: true,      // * phones flash on the beat (a shared clock), which makes sync much easier
 
     // ---- shake detection (phone) ----

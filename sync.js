@@ -8,7 +8,8 @@
 // the plain average, so half a room in sync isn't dragged off by the other half. A phone is "in sync" if it is on
 // tempo and its phase is within ±window of that point.
 //   score = phones in sync / phones heard from lately (alive), so idle phones count against the room.
-// Progress: while score >= syncShare the hold fills; full hold => next layer. Otherwise it drains (forgiving).
+// Progress always moves forward: with no sync the next layer comes after autoSec (30 s); sync makes it faster, up to
+// one layer every holdSec (6 s) while the room is at the target, and partly faster for partial sync.
 (function (root) {
   "use strict";
   const TAU = Math.PI * 2;
@@ -21,7 +22,8 @@
     this.epoch = 0;            // stage ms of a beat (phase 0)
     this.periodMs = this.cfg.shakeEvery * 1000;
     this.layers = 0; this.maxLayers = 6;
-    this.hold = 0;             // seconds of sync banked towards the next layer
+    this.hold = 0;             // progress towards the next layer, in "seconds of full sync" (full at holdSec)
+    this.rate = 0;             // current speed (1 = in sync at the target)
     this.running = false;      // false: lobby (sync is measured and shown, nothing unlocks)
     this.complete = false;
     this.last = null;          // last analysis
@@ -117,9 +119,12 @@
   SyncEngine.prototype.step = function (dt) {
     const a = this.last;
     if (!this.running || this.complete || !a) return null;
-    if (a.inZone) this.hold += dt;
-    else this.hold = Math.max(0, this.hold - dt * this.cfg.drain);
-    if (this.hold >= this.cfg.holdSec) return this.unlock();
+    // speed, as a share of full speed: 1 at the target, up to 0.5 for partial sync, and the slow baseline always
+    const c = this.cfg, k = a.inZone ? 1 : 0.5 * Math.min(1, (a.score || 0) / c.syncShare);
+    const slow = c.autoSec > 0 ? c.holdSec / c.autoSec : 0;           // in "hold seconds" per second
+    this.rate = slow + (1 - slow) * k;
+    this.hold += dt * this.rate;
+    if (this.hold >= c.holdSec) return this.unlock();
     return null;
   };
   SyncEngine.prototype.unlock = function () {
@@ -132,6 +137,8 @@
   SyncEngine.prototype.back = function () { this.complete = false; this.layers = Math.max(0, this.layers - 1); this.hold = 0; if (this.onlayer) this.onlayer(this.layers); };
   SyncEngine.prototype.reset = function () { this.layers = 0; this.hold = 0; this.complete = false; this.running = false; if (this.onlayer) this.onlayer(0); };
   SyncEngine.prototype.progress = function () { return Math.min(1, this.hold / this.cfg.holdSec); };
+  // seconds to the next layer at the current speed
+  SyncEngine.prototype.eta = function () { return this.rate > 0 ? Math.max(0, (this.cfg.holdSec - this.hold) / this.rate) : Infinity; };
 
   // ---- simulated phones (the stage's "fake room", tests, the load tool) ----------------------------------------
   // A fake phone shakes at the target period with human timing jitter. `synced` phones lock to a shared phase;

@@ -204,11 +204,19 @@ function room({ n = 20, synced = 0.8, idle = 0, jitter = 40, seconds = 8, period
   ok(t > 30000 && t < 40000, `... taking about 6 × 5 s plus warm-up (${(t / 1000).toFixed(1)} s)`);
 }
 {
-  // drain: sync breaks halfway, progress drains at half speed
-  const eng = new SyncEngine({ holdSec: 6, drain: 0.5 }); eng.running = true;
+  // the song always moves on: no sync -> a layer after 30 s; in sync -> 6 s; partial sync -> in between
+  const run = (last) => { const e = new SyncEngine({ holdSec: 6, autoSec: 30, syncShare: 0.6 }); e.running = true; e.last = last;
+    let t = 0; while (e.layers === 0 && t < 100) { e.step(0.1); t += 0.1; } return t; };
+  const tNone = run({ inZone: false, score: 0 }), tSync = run({ inZone: true, score: 0.8 }), tHalf = run({ inZone: false, score: 0.3 });
+  ok(Math.abs(tNone - 30) < 0.3 && Math.abs(tSync - 6) < 0.3 && tHalf > 10 && tHalf < 20,
+    `song moves on regardless: next layer after ${tNone.toFixed(1)} s with no sync, ${tHalf.toFixed(1)} s half-synced, ${tSync.toFixed(1)} s in sync`);
+}
+{
+  // breaking sync never takes progress away
+  const eng = new SyncEngine({ holdSec: 6, autoSec: 30 }); eng.running = true;
   eng.last = { inZone: true }; for (let i = 0; i < 30; i++) eng.step(0.1);
   const h1 = eng.hold; eng.last = { inZone: false }; for (let i = 0; i < 20; i++) eng.step(0.1);
-  ok(Math.abs(h1 - 3) < 0.01 && Math.abs(eng.hold - 2) < 0.01, `drain: 3 s banked, 2 s out of sync -> ${eng.hold.toFixed(2)} s left`);
+  ok(eng.hold > h1, `progress keeps growing after sync breaks (${h1.toFixed(2)} -> ${eng.hold.toFixed(2)})`);
 }
 {
   // lobby: nothing unlocks before Go
