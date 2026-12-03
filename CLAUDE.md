@@ -24,6 +24,7 @@ song layers drums → bass → chords → synth → melody → vocals). Tests: `
 - One page, one URL; phone vs stage chosen from the address. Show a visible version label on both, so a cached copy is obvious.
 - Before calling anything ready: run the headless tests and the fake-phone relay load test, then give the user the
   real-phone checklist from the README (iPhone + Android).
-- Song audio never goes in the repo (`media/` is gitignored).
+- Song audio never goes in the repo (`media/` is gitignored). Only exception, agreed 3 Dec 2026: the compressed
+  Can-Can layers in `songs/cancan/` (free to use), so the stage works from GitHub Pages. Ask before adding any other.
 - Public GitHub repo: keep it neutral, personal work only (no employer or internal names, URLs or env var names).
   Check with `git grep -i` before each push.

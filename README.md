@@ -102,7 +102,9 @@ once per beat; an arc around the circle fills with the hold; the circle grows wi
 | **Named layers** | The same as stems, with your own layer names (`layers: [{name, file}, …]`). [`tools/make_layers.py`](tools/make_layers.py) makes six from any recording: Percussion (the hits, by harmonic/percussive separation), then the sustained sound split by pitch range into Bass, Chords, Middle, Melody and Sparkle. They add back up to the original exactly. Made for music that stem separators can't split (orchestral, acoustic). |
 | **One file** | Each unlock opens a low-pass filter a step (muffled → clear) and raises the volume. Layer chips read Level 1–6. |
 
-Songs are listed in [`songs.js`](songs.js). Audio files go in `media/` and are **never committed**.
+Songs are listed in [`songs.js`](songs.js). Audio files go in `media/` and are **never committed**. The one exception is
+the **Can-Can** (Offenbach, free to use): its six layers, cut to the loop and finale and compressed to about 5 MB, are in
+`songs/cancan/`, so it plays even when the stage is opened from GitHub Pages.
 
 **Making stems from any song:** [Demucs](https://github.com/adefossez/demucs) splits a song into drums, bass, vocals,
 guitar, piano and other (`demucs -n htdemucs_6s song.mp3`). Map them onto the layers, e.g. `drums`, `bass`,

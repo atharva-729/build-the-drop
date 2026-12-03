@@ -1,4 +1,5 @@
-// The song list (the host picks one in the stage's host panel). Audio files go in media/ and are never committed.
+// The song list (the host picks one in the stage's host panel). Audio files go in media/ and are never committed
+// (the one exception is songs/cancan/, below).
 // Three kinds:
 //   synth: true   the built-in layered beat (no file). Its tempo follows the "Shake every" slider.
 //   stems: {...}  a song split into layer files, unlocked in the order drums, bass, chords, synth, melody, vocals
@@ -19,14 +20,16 @@
     { id: "demo", title: "Demo beat (built in)", synth: true },
     // Made with tools/make_layers.py (orchestral music: layers by sound type and pitch range, they add up to the
     // original). The loop is the main theme (32 beats); when complete it plays on through the finale.
-    { id: "cancan", title: "Can-Can (Offenbach)", bpm: 161.8175, loopFrom: 90.394, loopTo: 102.2593, shakeBeats: 2,
+    // The one song in the repo (free to use), so the stage works from GitHub Pages too: the layers are cut to the
+    // last 44 s of the recording (from 88 s: loop + finale) and compressed (Opus), about 5 MB in all.
+    { id: "cancan", title: "Can-Can (Offenbach)", bpm: 161.8175, loopFrom: 2.394, loopTo: 14.2593, shakeBeats: 2,
       layers: [
-        { name: "Percussion", file: "media/cancan/1-percussion.flac" },
-        { name: "Bass", file: "media/cancan/2-bass.flac" },
-        { name: "Chords", file: "media/cancan/3-chords.flac" },
-        { name: "Middle", file: "media/cancan/4-middle.flac" },
-        { name: "Melody", file: "media/cancan/5-melody.flac" },
-        { name: "Sparkle", file: "media/cancan/6-sparkle.flac" },
+        { name: "Percussion", file: "songs/cancan/1-percussion.ogg" },
+        { name: "Bass", file: "songs/cancan/2-bass.ogg" },
+        { name: "Chords", file: "songs/cancan/3-chords.ogg" },
+        { name: "Middle", file: "songs/cancan/4-middle.ogg" },
+        { name: "Melody", file: "songs/cancan/5-melody.ogg" },
+        { name: "Sparkle", file: "songs/cancan/6-sparkle.ogg" },
       ] },
     // { id: "mysong", title: "My song (stems)", bpm: 124, firstBeat: 0.35, loopFrom: 31.3, loopTo: 46.8,
     //   stems: { drums: "media/mysong/drums.wav", bass: "media/mysong/bass.wav", chords: "media/mysong/piano.wav",

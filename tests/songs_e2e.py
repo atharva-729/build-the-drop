@@ -77,7 +77,7 @@ def main():
             names = pg.evaluate("__stage.audio.names()")
             check(names[0] == "Level 1", f"one-file song: chips read {names[:2]}…")
 
-            if (ROOT / "media/cancan/1-percussion.flac").exists():
+            if (ROOT / "songs/cancan/1-percussion.ogg").exists():
                 pg2 = b.new_page(); pg2.on("pageerror", lambda e: errors.append("cancan: " + str(e)))
                 pg2.goto(f"http://127.0.0.1:{PORT}/?phones=here")   # the real songs.js
                 pg2.wait_for_function("window.__stage", timeout=10000)
@@ -89,7 +89,7 @@ def main():
                 check(names[0] == "Percussion" and len(names) == 6, f"Can-Can: loaded 6 layers in {time.time() - t:.1f} s: {names}")
                 check(abs(every - 2 * 60 / 161.8175) < 0.005, f"Can-Can: shake every {every:.3f} s (2 beats at 161.8 bpm)")
                 L = pg2.evaluate("__stage.audio.loopRange(1e9)")
-                check(abs(L["from"] - 90.394) < 0.001 and abs(L["to"] - 102.2593) < 0.002, f"Can-Can: loop {L['from']:.3f}-{L['to']:.3f} s")
+                check(abs(L["from"] - 2.394) < 0.001 and abs(L["to"] - 14.2593) < 0.002, f"Can-Can: loop {L['from']:.3f}-{L['to']:.3f} s")
                 pg2.click("#bGo"); time.sleep(0.3)
                 for _ in range(6):
                     pg2.click("#bNext"); time.sleep(0.2)
@@ -98,7 +98,7 @@ def main():
                 check(all(x > 0.9 for x in g) and pg2.evaluate("!__stage.audio.stems.Percussion.src.loop"), f"Can-Can: all layers in, loop released: {g}")
                 pg2.close()
             else:
-                print("(skipped the Can-Can check: media/cancan not here)")
+                print("(skipped the Can-Can check: songs/cancan not here)")
 
             pg.select_option("#song", "missing")
             pg.wait_for_function("__stage.audio.state === 'lobby' && __stage.audio.kind === 'demo'", timeout=20000)

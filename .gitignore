@@ -8,6 +8,9 @@ media/*
 *.flac
 *.ogg
 *.webm
+# The one exception: the Can-Can layers (free to use, compressed), so the stage on GitHub Pages can play them
+!/songs/
+!/songs/**
 
 # test output and private notes
 tests/out/
