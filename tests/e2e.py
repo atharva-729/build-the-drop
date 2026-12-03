@@ -61,7 +61,7 @@ def main():
             check("v" in ver, "stage shows its version: " + ver)
             stage.click("#bStart")
             stage.wait_for_function("__stage.audio.state === 'lobby'", timeout=10000)
-            check(True, "Start sound: demo beat running (lobby, click only)")
+            check(True, "Start sound: built-in track running (lobby: drums)")
             # make the hold short for the test
             stage.evaluate("(() => { const h = document.getElementById('hold'); h.value = 3; h.dispatchEvent(new Event('input')); })()")
             join = stage.evaluate("__stage.joinUrl")

@@ -82,7 +82,8 @@
     if (!has && now - lastSend < CFG.idleSendMs) return;
     if (has && now - lastSend < CFG.sendMs - 20) return;
     const h = has ? P.pending.map((t) => Math.round(link.toStage(t))) : [];
-    if (link.send({ t: "s", h, e: +det.energy.toFixed(2) })) { if (has) P.pending = []; lastSend = now; P.sent++; }
+    const mo = now - P.lastMotion < 3000 ? 1 : 0;    // is the motion sensor delivering? (the stage leaves out phones without it)
+    if (link.send({ t: "s", h, e: +det.energy.toFixed(2), mo, rt: link.rtt })) { if (has) P.pending = []; lastSend = now; P.sent++; }
   }, 100);
 
   // ---------- feedback ----------
@@ -124,7 +125,7 @@
     if (!P.started) return;
     const t = g && myTiming(g);
     let w = "Shake!", hint = "", sync = false;
-    if (!t || now - t.last > 1500) { w = "Shake!"; hint = solo ? "Shake on the ring's flash" : "Like a salt shaker, on the beat"; }
+    if (!t || now - t.last > 1500) { w = "Shake!"; hint = solo ? "Shake on the ring's flash" : "Shake down on every kick drum (boom)"; }
     else {
       const per = g.per, tol = hb ? hb.tol : CFG.tempoTol;
       if (t.iv < per * (1 - tol)) { w = "Slower"; hint = "You're shaking too fast"; }

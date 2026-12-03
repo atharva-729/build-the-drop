@@ -12,20 +12,26 @@
 
   // ---------- settings (remembered on this laptop) ----------
   const KEYS = ["shakeEvery", "syncShare", "windowMs", "tempoTol", "holdSec", "drain", "beatPulse"];
-  const set = {}; KEYS.forEach((k) => (set[k] = CFG[k])); set.click = true; set.song = "demo";
-  try { Object.assign(set, JSON.parse(localStorage.getItem("btd.settings") || "{}")); } catch {}
+  const SET_V = 2;   // bump to drop settings remembered from an older version
+  const set = {}; KEYS.forEach((k) => (set[k] = CFG[k])); set.click = false; set.song = "demo";
+  try { const st = JSON.parse(localStorage.getItem("btd.settings") || "{}"); if (st.v === SET_V) Object.assign(set, st); } catch {}
+  set.v = SET_V;
   const save = () => { try { localStorage.setItem("btd.settings", JSON.stringify(set)); } catch {} };
 
   const eng = new window.SyncEngine(set);
   const audio = new window.AudioEngine();
   audio.shakeEvery = set.shakeEvery;
-  const S = window.__stage = { eng, audio, set, msgs: 0, rate: 0, room: null, broker: null, lastHb: null };
+  const LOG = new window.EventLog("btd.log", 5000);
+  const S = window.__stage = { eng, audio, set, log: LOG, msgs: 0, rate: 0, room: null, broker: null, lastHb: null };
+  window.addEventListener("error", (e) => LOG.add("error", { msg: String(e.message || e), where: (e.filename || "").split("/").pop() + ":" + e.lineno }));
+  window.addEventListener("unhandledrejection", (e) => LOG.add("error", { msg: String(e.reason && e.reason.message || e.reason) }));
 
   // ---------- room, QR, relay ----------
   const q = new URLSearchParams(location.search);
   let room = R.cleanRoom(location.hash.slice(1));
   if (!room) { room = R.newRoom(); history.replaceState(null, "", "#" + room); }
   S.room = room;
+  LOG.add("stage-start", { room, version: VERSION, screen: `${screen.width}x${screen.height}` });
   const T = R.topics(room);
   let client = null, brokerIx = Math.max(0, Math.min(R.BROKERS.length - 1, +q.get("b") || 0));
   function showJoin() {
@@ -48,10 +54,11 @@
       if (index !== brokerIx) { brokerIx = index; showJoin(); }
       S.broker = R.BROKERS[brokerIx].name;
       c.subscribe(T.phones); c.onmessage = onMessage;
-      c.onclose = () => { client = null; pill("relay lost: reconnecting…", "bad"); setTimeout(connect, 1000); };
+      c.onclose = () => { client = null; pill("relay lost: reconnecting…", "bad"); LOG.add("relay", { state: "lost" }); setTimeout(connect, 1000); };
       pill("relay: " + S.broker + " ✓", "on");
+      LOG.add("relay", { state: "connected", broker: S.broker });
       heartbeat();
-    } catch { pill("relay: none reachable, retrying (Fake room still works)", "bad"); setTimeout(connect, 3000); }
+    } catch { pill("relay: none reachable, retrying (Fake room still works)", "bad"); LOG.add("relay", { state: "unreachable" }); setTimeout(connect, 3000); }
   }
   function pill(t, cls) { const p = $("relayPill"); p.textContent = t; p.className = "small pill " + cls; }
   const send = (topic, m) => (client && client.open ? client.publish(topic, m) : false);
@@ -61,10 +68,17 @@
     let m; try { m = JSON.parse(s); } catch { return; }
     const now = performance.now();
     S.msgs++;
-    if (m.t === "ping") { send(T.to(id), { t: "pong", ts: m.ts, st: now }); eng.report(id, { n: m.n, seq: m.seq }, now); }
-    else if (m.t === "s") eng.report(id, m, now);
-    else if (m.t === "bye") eng.bye(id);
+    let p = null;
+    if (m.t === "ping") { send(T.to(id), { t: "pong", ts: m.ts, st: now }); p = eng.report(id, { t: "ping", seq: m.seq }, now); }
+    else if (m.t === "s") {
+      p = eng.report(id, m, now);
+      if (m.rt != null) p.rtt = m.rt;
+      if (!seen.started.has(id)) { seen.started.add(id); LOG.add("phone-start", { phone: id, motion: m.mo, rtt: m.rt }); }
+    }
+    else if (m.t === "bye") { eng.bye(id); seen.state.delete(id); LOG.add("leave", { phone: id }); return; }
+    if (p && p.isNew) LOG.add("join", { phone: id, joined: eng.phones.size });
   }
+  const seen = { started: new Set(), state: new Map() };   // for logging changes in each phone's state
   connect();
 
   // ---------- the beat grid (stage clock = performance.now()) ----------
@@ -116,17 +130,53 @@
     audio.setLayers(n);
     const names = audio.names();
     if (n > 0 && n <= names.length) {
-      if (eng.complete) { audio.complete(); banner("COMPLETE!", "#fff"); flash(); burst(60); }
-      else { banner(names[n - 1].toUpperCase() + "!", COLORS[(n - 1) % 6]); flash(); burst(30); }
+      if (eng.complete) { audio.complete(); banner(audio.kind === "demo" ? "THE DROP!" : "COMPLETE!", "#fff"); flash(); burst(80); }
+      else { audio.celebrate(); banner(names[n - 1].toUpperCase() + "!", COLORS[(n - 1) % 6]); flash(); burst(30); }
     }
     renderLayers(); heartbeat(n > 0 ? "layer" : "reset");
+    const a = eng.last || {};
+    LOG.add(eng.complete ? "complete" : "layer", { layers: n, name: names[n - 1] || null, score: +(a.score || 0).toFixed(2), inSync: a.inSync, counted: a.alive, joined: a.joined });
   };
+  // log each real phone's changes: goes quiet / comes back, motion sensor off / on, forgotten
+  function logChanges(a) {
+    const ids = new Set();
+    for (const x of a.list) {
+      if (x.fake) continue;
+      ids.add(x.id);
+      const st = { heard: x.heard, motion: x.motion }, old = seen.state.get(x.id);
+      if (old) {
+        if (old.heard && !st.heard) LOG.add("silent", { phone: x.id });
+        if (!old.heard && st.heard) LOG.add("back", { phone: x.id });
+        if (old.motion !== false && st.motion === false) LOG.add("motion-off", { phone: x.id });
+        if (old.motion === false && st.motion === true) LOG.add("motion-on", { phone: x.id });
+      }
+      seen.state.set(x.id, st);
+    }
+    for (const id of [...seen.state.keys()]) if (!ids.has(id)) { seen.state.delete(id); LOG.add("gone", { phone: id }); }
+  }
+  // room stats every 10 s
+  let lostSeen = 0;
+  setInterval(() => {
+    const a = eng.last; if (!a) return;
+    const real = a.list.filter((x) => !x.fake);
+    let lost = 0, got = 0; for (const p of eng.phones.values()) if (!p.fake) { lost += p.lost; got += p.got; }
+    const lags = real.filter((x) => x.heard && x.n).map((x) => x.lag).sort((x, y) => x - y);
+    const rtts = []; for (const p of eng.phones.values()) if (!p.fake && p.rtt != null) rtts.push(p.rtt); rtts.sort((x, y) => x - y);
+    LOG.add("stats", { joined: real.length, fake: a.joined - real.length, counted: a.alive, shaking: a.shaking, onTempo: a.onTempo, inSync: a.inSync,
+      score: +a.score.toFixed(2), noMotion: a.noMotion, notStarted: a.notStarted, msgsPerSec: S.rate, lost: lost - lostSeen, received: got,
+      lagMs: lags.length ? Math.round(lags[lags.length >> 1]) : null, rttMs: rtts.length ? Math.round(rtts[rtts.length >> 1]) : null,
+      state: eng.complete ? "done" : eng.running ? "play" : "lobby", layers: eng.layers, hold: +eng.hold.toFixed(1) });
+    lostSeen = lost;
+  }, 10000);
   setInterval(() => {
     const now = performance.now(), g = grid();
     eng.cfg.shakeEvery = set.shakeEvery;
     eng.setGrid(g.epoch, g.period);
     const a = eng.analyse(now);
     eng.step((now - lastStep) / 1000); lastStep = now;
+    // the build-up in the music follows how close the room is to the next layer
+    if (audio.beat && audio.beat.setTension) audio.beat.setTension(eng.running && !eng.complete ? eng.progress() : 0);
+    try { logChanges(a); } catch {}
     updateText(a);
   }, 100);
   setInterval(() => { S.rate = S.msgs; S.msgs = 0; }, 1000);
@@ -139,7 +189,7 @@
     let msg;
     if (audio.state === "off" && !eng.running) msg = "Press <b>Start sound</b> (host panel, or the H key)";
     else if (eng.complete) msg = "Complete! 🎉 Everyone, you built it.";
-    else if (!eng.running) msg = a.alive ? `Practise on the click: one shake every ${set.shakeEvery.toFixed(2)} s · host presses Go` : "Scan the code to join";
+    else if (!eng.running) msg = a.alive ? `Practise: shake down on every kick drum · host presses Go` : "Scan the code to join";
     else if (a.inZone) msg = `<b>Hold it!</b> ${Math.max(0, set.holdSec - eng.hold).toFixed(1)} s to ${audio.names()[eng.layers] || "the end"}`;
     else if (!a.alive) msg = "Waiting for phones…";
     else msg = `Need ${Math.round(set.syncShare * 100)}% of the room in sync · shake on the beat, together!`;
@@ -148,7 +198,8 @@
     const real = a.list.filter((x) => !x.fake);
     let lost = 0, got = 0; for (const p of eng.phones.values()) if (!p.fake) { lost += p.lost; got += p.got; }
     $("stats").textContent =
-      `phones: ${real.length} real, ${a.joined - real.length} fake · alive ${a.alive}\n` +
+      `phones: ${real.length} real, ${a.joined - real.length} fake · counted ${a.alive}\n` +
+      `not started ${a.notStarted} · motion off ${a.noMotion}\n` +
       `on tempo ${a.onTempo} · in sync ${a.inSync} · R ${a.R.toFixed(2)}\n` +
       `relay: ${S.rate} msgs/s in · lost ${lost} of ${got + lost}\n` +
       `audio: ${audio.kind}${audio.state !== "off" ? " · " + audio.state : ""} · beat ${(audio.musicBeat * 1000).toFixed(0)} ms`;
@@ -177,7 +228,9 @@
     const el = $(id);
     el.value = set[key];
     const show = () => { $(id.replace(/^(.)/, (c) => "v" + c.toUpperCase())).textContent = fmt(+el.value); };
-    el.addEventListener("input", () => { set[key] = +el.value; eng.cfg[key] = +el.value; if (apply) apply(+el.value); show(); save(); heartbeat(); });
+    let lt = null;
+    el.addEventListener("input", () => { set[key] = +el.value; eng.cfg[key] = +el.value; if (apply) apply(+el.value); show(); save(); heartbeat();
+      clearTimeout(lt); lt = setTimeout(() => LOG.add("setting", { key, value: set[key] }), 800); });
     show();
   }
   bindRange("every", "shakeEvery", (v) => `${v.toFixed(2)} s (${Math.round(60 / v)}/min)`, (v) => {
@@ -203,13 +256,14 @@
     $("songNote").textContent = "loading…"; $("bGo").disabled = true;
     eng.reset();
     await audio.load(s, (t) => ($("songNote").textContent = t));
+    LOG.add("song", { song: s.id, kind: audio.kind, error: audio.error || undefined });
     audio.setClick(set.click);
     // a song can suggest its shake interval in beats (applied when switching to it; the slider still rules after)
     if (s.shakeBeats && s.bpm && s.id !== lastSongId && audio.kind !== "demo") set.shakeEvery = 60 / s.bpm * s.shakeBeats;
     lastSongId = s.id;
     const got = audio.setShakeEvery(set.shakeEvery); set.shakeEvery = got; $("every").value = got;
     $("vEvery").textContent = `${got.toFixed(2)} s (${Math.round(60 / got)}/min)` + (audio.kind !== "demo" ? " · song tempo" : "");
-    $("songNote").textContent = audio.error || (audio.kind === "demo" ? "Built-in beat: follows the shake interval." :
+    $("songNote").textContent = audio.error || (audio.kind === "demo" ? "Built-in party EDM track: starts with drums, follows the shake interval." :
       audio.kind === "stems" ? `Stems: ${audio.layerList.join(", ")}. Loops ${audio.loopRange(1e9).from.toFixed(1)} s on, plays on when complete.` :
       "One file: each layer opens the sound a step.");
     eng.maxLayers = audio.layerList.length;
@@ -221,17 +275,25 @@
     if (!audio.ctx || audio.state === "off") return;
     eng.layers = 0; eng.hold = 0; eng.complete = false; eng.running = true;
     audio.go(); renderLayers(); banner("GO!", "#fff"); heartbeat("go");
+    const a = eng.last || {}; LOG.add("go", { joined: a.joined, counted: a.alive, score: +(a.score || 0).toFixed(2) });
   }
   $("bGo").onclick = go;
-  $("bNext").onclick = () => { if (!eng.running) go(); eng.unlock(); };
-  $("bBack").onclick = () => eng.back();
-  $("bReset").onclick = () => { eng.reset(); if (audio.ctx) audio.lobby(); renderLayers(); heartbeat("reset"); };
-  $("bFade").onclick = () => { audio.fadeOut(4); eng.running = false; };
+  $("bNext").onclick = () => { if (!eng.running) go(); LOG.add("force-next", { from: eng.layers }); eng.unlock(); };
+  $("bBack").onclick = () => { LOG.add("layer-back", { from: eng.layers }); eng.back(); };
+  $("bReset").onclick = () => { LOG.add("reset", { layers: eng.layers }); eng.reset(); if (audio.ctx) audio.lobby(); renderLayers(); heartbeat("reset"); };
+  $("bFade").onclick = () => { LOG.add("fade-out", {}); audio.fadeOut(4); eng.running = false; };
+  // the log: download, clear, and the last few entries in the host panel (never on the big screen)
+  const logTail = () => { $("logCount").textContent = LOG.items.length + " entries"; $("logTail").textContent = LOG.items.slice(-6).map((e) => e.at.slice(11, 19) + " " + e.ev + (e.phone ? " " + e.phone : e.layers != null ? " " + e.layers : "")).join("\n"); };
+  LOG.on(() => logTail()); logTail();
+  $("bLog").onclick = () => LOG.download("build-the-drop-log");
+  $("bLogClear").onclick = () => { if (confirm("Clear the whole log?")) { LOG.clear(); LOG.add("log-cleared", {}); } };
+  $("fakeN").addEventListener("change", () => LOG.add("fake-room", { phones: +$("fakeN").value, inSync: +$("fakeS").value }));
   $("gear").onclick = () => $("host").classList.toggle("open");
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
     const k = e.key.toLowerCase();
     if (k === "h") $("host").classList.toggle("open");
+    else if (k === "l") LOG.download("build-the-drop-log");
     else if (k === "n") $("bNext").click();
     else if (k === "b") $("bBack").click();
     else if (k === "g") go();

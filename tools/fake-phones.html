@@ -12,6 +12,9 @@
   <label class="lbl">Of them in sync <b id="vs"></b></label><input type="range" id="s" min="0" max="1" step="0.05" value="0.8">
   <label class="lbl">Timing wobble ± <b id="vj"></b></label><input type="range" id="j" min="0" max="150" step="5" value="40">
   <label class="lbl">Join over (seconds, late joiners) <b id="vl"></b></label><input type="range" id="late" min="0" max="60" value="5">
+  <label class="lbl">Mix</label>
+  <select id="mix"><option value="simple">Simple (share in sync, good networks)</option>
+    <option value="party">Party: bad networks + all kinds of shakers</option></select>
   <div class="row"><button class="primary" id="go">Start</button><button id="stop">Stop all</button></div>
 </div>
 <div class="card small" id="st">idle</div>
@@ -23,8 +26,20 @@
 "use strict";
 const $ = (id) => document.getElementById(id), q = new URLSearchParams(location.search);
 let phones = [], timers = [];
+// A realistic room: who they are and what network they're on (shares of the room)
+const PARTY_KINDS = [["good", 0.45], ["sloppy", 0.2], ["random", 0.08], ["wrongtempo", 0.07], ["nomotion", 0.08], ["lurker", 0.05], ["quitter", 0.04], ["leaver", 0.03]];
+const PARTY_NETS = [["wifi", 0.4], ["busywifi", 0.25], ["mobile", 0.25], ["terrible", 0.1]];
+function deal(shares, n) {   // exact counts by share, shuffled
+  const out = []; shares.forEach(([k, s]) => { for (let i = 0; i < Math.round(s * n); i++) out.push(k); });
+  while (out.length < n) out.push(shares[0][0]); out.length = n;
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+window.__fake = { phones: () => phones.map((p) => ({ id: p.id, kind: p.o.kind || (p.o.synced ? "good" : "random"), net: p.o.net || "none",
+  connected: !!(p.c && p.c.open), offset: p.offset, skew: p.o.skewMs, sent: p.stats.sent, drops: p.stats.drops, lostByNet: p.stats.lostByNet, rtt: p.stats.rtt, closed: p.closed })) };
 const lbl = () => { $("vn").textContent = $("n").value; $("vs").textContent = Math.round($("s").value * 100) + "%"; $("vj").textContent = $("j").value + " ms"; $("vl").textContent = $("late").value + " s"; };
 ["n", "s", "j", "late"].forEach((id) => $(id).oninput = lbl);
+if (q.get("mix")) $("mix").value = q.get("mix"); if (q.get("late")) $("late").value = q.get("late");
 if (q.get("r")) $("room").value = q.get("r"); if (q.get("n")) $("n").value = q.get("n"); if (q.get("sync")) $("s").value = q.get("sync");
 lbl();
 function stop() { timers.forEach(clearTimeout); timers = []; phones.forEach((p) => p.stop()); phones = []; }
@@ -32,9 +47,11 @@ function start() {
   stop();
   const room = Relay.cleanRoom($("room").value); if (!room) { alert("Room code?"); return; }
   const n = +$("n").value, nSync = Math.round(n * +$("s").value), late = +$("late").value * 1000;
+  const party = $("mix").value === "party", kinds = deal(PARTY_KINDS, n), nets = deal(PARTY_NETS, n);
   for (let i = 0; i < n; i++) {
     timers.push(setTimeout(() => {
-      const p = new RelayPhone({ room, broker: +(q.get("b") || 0), synced: i < nSync, phase: Math.random(), tempoErr: i < nSync ? 0 : (Math.random() - 0.5) * 0.15,
+      const p = new RelayPhone(party ? { room, broker: +(q.get("b") || 0), kind: kinds[i], net: nets[i], phase: Math.random(), skewMs: (Math.random() - 0.5) * 20000 }
+        : { room, broker: +(q.get("b") || 0), synced: i < nSync, phase: Math.random(), tempoErr: i < nSync ? 0 : (Math.random() - 0.5) * 0.15,
         jitterMs: +$("j").value, skewMs: (Math.random() - 0.5) * 20000 });
       phones.push(p); p.start();
     }, (late * i) / n + Math.random() * 50));

@@ -12,7 +12,7 @@
 
   function ShakeDetector(opts) {
     const C = (root.CONFIG && root.CONFIG.shake) || {};
-    this.o = Object.assign({ minPeak: 6, relPeak: 0.4, minGapFrac: 0.6, minGapMs: 150, gravityTau: 1.5 }, C, opts || {});
+    this.o = Object.assign({ minPeak: 4.5, relPeak: 0.4, minGapFrac: 0.6, minGapMs: 150, gravityTau: 1.5 }, C, opts || {});
     this.targetMs = 500;      // the interval people are asked to shake at (the stage sends it)
     this.g = null;            // gravity estimate [x,y,z]
     this.lastT = null;

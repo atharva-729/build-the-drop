@@ -67,8 +67,7 @@
   // msg: any object. Adds the name and a sequence number. Returns false if it couldn't go.
   PhoneLink.prototype.send = function (msg) {
     if (!this.c || !this.c.open) return false;
-    if (this.name) msg.n = this.name;
-    msg.seq = ++this.seq;
+    msg.seq = ++this.seq;   // no names are sent: phones are anonymous ids
     return this.c.publish(this.T.phone(this.id), msg);
   };
   PhoneLink.prototype.setName = function (n) { this.name = String(n || "").trim().slice(0, 24); try { localStorage.setItem("btd.name", this.name); } catch {} };

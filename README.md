@@ -5,7 +5,8 @@
 Everyone scans a QR code on the big screen and shakes their phone like a salt shaker, once per beat. The screen
 shows a glowing circle, with every phone as a dot around it, placed by *when* in the beat that phone shakes. When
 enough of the room shakes together (the dots bunch up) and holds it for a few seconds, the next layer of the song
-comes in: **drums → bass → chords → synth → melody → vocals**. Each layer grows the circle. Lose the sync and the
+comes in. The built-in track is a happy, festival-style EDM anthem: it starts with **drums** (the kick is the beat to
+shake on), then **bass → chords → arp → lead → vocals → THE DROP**. Each layer grows the circle. Lose the sync and the
 progress drains away.
 
 - Works with **any song**: a song split into layer files (stems) gives the real layer-by-layer build; a single song file
@@ -18,9 +19,10 @@ progress drains away.
 
 1. **Laptop** (projector + speakers): in this folder run `python -m http.server 8000`, open http://localhost:8000/ in
    Chrome, press **F** for full screen. The host panel is on the right (**H** hides it).
-2. Click **Start sound**. A soft click plays on the beat; the room code and QR code are on screen.
+2. Click **Start sound**. The drums start (a four-on-the-floor kick: that's the beat to shake on); the room code and
+   QR code are on screen.
 3. **Everyone** scans the QR code. Their phone opens https://atharva-729.github.io/build-the-drop/?r=ROOM. Tap
-   **Start** (iPhone asks to allow motion: tap Allow). Shake on the click. Each phone says *Faster*, *Slower*,
+   **Start** (iPhone asks to allow motion: tap Allow). Shake down on every kick drum. Each phone says *Faster*, *Slower*,
    *Bit earlier/later* or **In sync ✓**, and flashes its ring on the beat.
 4. The room stays open the whole time: latecomers just scan and join in.
 5. When enough people are in, press **Go!** (or **G**). Now holding sync unlocks the layers.
@@ -35,20 +37,32 @@ The stage runs from the laptop rather than GitHub Pages so song files stay on th
 laptop's `localhost`, so the QR code points them at the GitHub Pages copy of the same page; both sides meet on the relay
 by room code. (Opening the stage on GitHub Pages also works with the built-in beat.)
 
+## The event log
+
+The stage logs everything that happens, for looking back after the party: the stage starting, the relay connecting or
+dropping, each phone joining, tapping Start, going quiet and coming back, its motion sensor turning off, leaving; Go,
+every layer (with the score and how many were in sync), Force next, Reset, settings changes, the song, errors, and room
+stats every 10 s (phones, counted, shaking, in sync, score, messages per second, lost messages, network lag).
+
+- Phones are anonymous ids. **No names** are sent, shown or logged.
+- Kept in the laptop browser's storage (last 5000 entries), so it survives a reload. **Download log** in the host
+  panel (or **L**) saves it as a `.jsonl` file (one JSON object per line). The host panel shows the last few entries;
+  the big screen shows none.
+
 ## Host settings
 
 All in the host panel, remembered on the laptop. Defaults are in [`config.js`](config.js).
 
 | Setting | Default | What it does |
 |---|---|---|
-| Shake every | 0.50 s (120 a minute) | The interval people shake at. The built-in beat follows it. With a real song it snaps to ½, 1, 2 or 4 of the song's beats. |
+| Shake every | 0.48 s (125 a minute) | The interval people shake at. The built-in beat follows it. With a real song it snaps to ½, 1, 2 or 4 of the song's beats. |
 | Room in sync needed | 60% | Share of the room (phones heard from in the last 6 s) that must be in sync. Idle phones count against it. |
 | Sync window ± | 90 ms | A phone is in sync if its shakes land within this of the room's sync point. |
 | Tempo tolerance ± | 25% | How far off the target interval a phone's shaking may be. |
 | Hold to unlock | 6 s | How long the room must stay in sync for the next layer. |
 | When sync breaks, drain | 0.5× | How fast banked progress drains when sync breaks (0 = keeps it, 3 = nearly instant reset). |
 | Phones flash the beat | on | Each phone's ring flashes on the beat (shared clock). Makes sync much easier; turn off for a harder game. |
-| Click | on | A soft tick on the beat until the drums come in. |
+| Metronome click | off | An optional soft tick on the beat (the drums already carry it). |
 
 **Rule of thumb for the room:** phones shaking at *random* timing land in the window by chance about 36% of the time
 (±90 ms of a 500 ms beat), and a small room can score ~50% by luck. Keep "Room in sync needed" above that (60% default).
@@ -77,6 +91,20 @@ keeps the offset from the fastest round trip (`offset = stage time − (sent + r
 the stage on the stage's clock, so a phone's network delay doesn't make it look late. Measured through the public relay:
 **clock error 3–9 ms** (phones given up to ±20 s of deliberate clock skew).
 
+### Slow networks and phones that can't play
+
+- **Slow or patchy networks:** each phone's shakes are judged on its own timeline. The stage measures how late each
+  phone's reports arrive (batching + network) and looks at that phone's last 4 s *as of then*, so a phone on a slow
+  mobile connection, or one that just stalled for a few seconds, isn't mistaken for one that stopped shaking. Shake times
+  carry the shared clock, so late arrival doesn't make them look off the beat either.
+- **Motion off / never started:** a phone that tapped Start but whose motion sensor delivers nothing (motion blocked in
+  settings, unsupported browser) reports that, and a phone that scanned but never tapped Start sends no shakes. Neither
+  counts towards the room's score: nothing can be done about them, so they don't hold the room back. They are shown in
+  the host panel and logged.
+- **People who don't know how to shake:** the detector takes any shaking style (up-down, sideways, back-and-forth,
+  stirring, gentle wiggles, very hard shakes that max out the sensor) and only cares about one shake per beat. Shaking
+  twice per beat still counts as on the beat. The phone says *Faster / Slower / Bit earlier / Bit later / In sync ✓*.
+
 ### Stage: who is in sync
 
 Every 100 ms, for each phone, using its shakes from the last 4 s:
@@ -97,7 +125,7 @@ once per beat; an arc around the circle fills with the hold; the circle grows wi
 
 | Song kind | How the layers work |
 |---|---|
-| **Built-in beat** (`synth.js`) | Synthesised in code, A minor, Am–F–C–G. Six layers: drums, bass, chords, plucky arpeggio synth, lead melody, formant "choir" vocals. Tempo follows the shake interval. |
+| **Built-in track** (`synth.js`) | A happy, uplifting EDM anthem synthesised in code (major key, sidechain pumping, 125 a minute by default; tempo follows the shake interval). It **starts with drums** (four-on-the-floor kick, claps, hats: no metronome), then unlocks Bass (rolling off-beat), Chords (supersaws), Arp (plucky 16ths), Lead (the hook), Vocals (formant "oh/ah/hey" chops) and finally **THE DROP**: a beat of silence, an impact, and the full festival drop. While the room holds sync, a build-up grows with the progress (noise riser, snare roll getting denser, rising filter), and each unlock lands with an impact. |
 | **Stems** | One file per layer (`drums`, `bass`, `chords`, `synth`, `melody`, `vocals`, any subset), all the same length. They play together, looping a section; each unlock fades the next stem in on the next bar line. When complete, the loop is released and the song plays on (put the loop before the drop, and the drop is the reward). |
 | **Named layers** | The same as stems, with your own layer names (`layers: [{name, file}, …]`). [`tools/make_layers.py`](tools/make_layers.py) makes six from any recording: Percussion (the hits, by harmonic/percussive separation), then the sustained sound split by pitch range into Bass, Chords, Middle, Melody and Sparkle. They add back up to the original exactly. Made for music that stem separators can't split (orchestral, acoustic). |
 | **One file** | Each unlock opens a low-pass filter a step (muffled → clear) and raises the volume. Layer chips read Level 1–6. |
@@ -143,6 +171,7 @@ No Node needed: everything runs in Chrome (headless) or Python + Playwright with
 | `tests/synth-test.html` | `py tests/run_synth.py` | The built-in beat rendered offline: every layer sounds, loudness rises with each layer, no clipping, tempo changes land on bar lines |
 | `tests/songs_e2e.py` | `py tests/songs_e2e.py` | Stems, named layers (the Can-Can, if its files are in `media/`), one-file songs and the fallback when a file is missing |
 | `tests/e2e.py` | `py tests/e2e.py` | The real page on localhost through the real relay: stage starts, a phone page joins from the join address, synthetic shakes on the beat count as in sync, a layer unlocks by itself, Force next completes, the phone shows the layers, Fake room adds 60 phones, no page errors |
+| `tests/party_sim.py` | `py tests/party_sim.py 100 150` | **The party, simulated**: the real stage page plus 100 simulated phones over the real relay, with bad networks (busy Wi-Fi, slow mobile with stalls and dropouts, terrible) and all kinds of people (good, sloppy, random, wrong tempo, motion off, never started, quitting, leaving). Reports whether the room unlocks the layers, who counts in sync by kind and network, clock errors, load, and the event log |
 | `tests/relay-load.html` | `py tests/run_load.py` | **Load test through the real public relay**: N simulated phones in one Chrome page, each on its own connection with a skewed clock, real clock sync and batching, plus a stage listener |
 | `tools/fake-phones.html` | open in a browser | Fills a real stage's room with N simulated phones (share in sync, timing wobble, joining over a period) |
 
@@ -166,6 +195,28 @@ connections within 4 s from one browser, connections queued up (a phone took up 
 were on within the test and the rest were still retrying. Spread over 40 s, all 100 connected first time (median 1.2 s,
 slowest 5.7 s). Part of that queueing is from running all the phones in one browser on one laptop; real phones each
 connect on their own. Phones wait up to 10 s for a connection and then keep retrying by themselves.
+
+#### The party, simulated (bad networks, real people)
+
+`py tests/party_sim.py 100 150`, 3 Dec 2026: the **real stage page** and 100 simulated phones over the public relay,
+joining over 40 s. Networks: 40% good Wi-Fi, 25% busy Wi-Fi (+150 ms, stalls), 25% slow mobile (+400 ms ± 300, 3 s
+stalls, dropped connections), 10% terrible (+1.2 s ± 0.8, 5 s stalls, dropouts every minute, 5% messages lost).
+People: 45% good shakers, 20% sloppy (±90 ms wobble, miss 15% of beats), 8% random timing, 7% wrong tempo, 8% motion
+blocked, 5% never tapped Start, 4% stop after 40 s, 3% leave.
+
+| | Result |
+|---|---|
+| Phones the stage saw | 100 of 100 (log: 100 joins, 95 taps on Start, 8 motion-off, 3 leaves) |
+| Layers after Go | **all 6 in 43 s** (at 6, 21, 27, 33, 37, 43 s) with the default settings |
+| Room score | mean 0.68 (bar 0.60); counted ~84 phones (motion-off and never-started left out) |
+| In sync, share of the time | good shakers 0.94, sloppy 0.54, random 0.39, wrong tempo 0, stopped 0.07 |
+| By network | Wi-Fi 0.55, busy Wi-Fi 0.58, slow mobile 0.66, terrible 0.57: the network barely matters |
+| Clock error p50 / p95 | Wi-Fi 4 / 15 ms, busy Wi-Fi 11 / 27, slow mobile 25 / 46, terrible 27 / 85 |
+| Relay | 188 messages/s into the stage (peak 246), 57 dropped-and-reconnected phone connections |
+| Stage | ~57 frames/s while drawing 100 dots, no page errors |
+
+The margin over the bar is about 8 points. If the real crowd is sloppier than this one, lower "Room in sync needed" to
+50% or widen the window, watching the % in the lobby before pressing Go; **Force next** is always there.
 
 **Still to test with real people:** 100 real phones on the office Wi-Fi (all behind one public IP address) joining
 within a minute or two. If many phones show "Connecting…" for long: they keep retrying by themselves; have people join
@@ -205,6 +256,7 @@ in waves; and the Fake room slider can carry the show.
 | `audio.js` | Audio engine: built-in beat, stems, one-file songs |
 | `synth.js` | The built-in layered beat |
 | `config.js` | Every tunable value |
+| `log.js` | The stage's event log |
 | `songs.js` | Song list |
 | `relay.js`, `phonelink.js` | MQTT-over-WebSocket client; phone side of the relay with clock sync |
 | `tools/fakephone.js`, `tools/fake-phones.html` | Simulated phones on the real relay |

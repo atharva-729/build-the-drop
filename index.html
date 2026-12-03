@@ -20,7 +20,7 @@
   <canvas id="viz"></canvas>
   <header class="s-title">
     <h1>Build the Drop</h1>
-    <div class="s-sub" id="sSub">Scan · tap Start · shake your phone like a salt shaker, <b>on the beat, together</b></div>
+    <div class="s-sub" id="sSub">Scan · tap Start · shake your phone down–up on every <b>kick drum, together</b></div>
   </header>
 
   <aside class="s-join" id="sJoin">
@@ -74,7 +74,7 @@
       <input type="range" id="drain" min="0" max="3" step="0.25"></label>
     <div class="h-row h-checks">
       <label><input type="checkbox" id="pulse"> Phones flash the beat</label>
-      <label><input type="checkbox" id="click"> Click</label>
+      <label><input type="checkbox" id="click"> Metronome click</label>
     </div>
 
     <details class="h-fake">
@@ -85,7 +85,10 @@
     </details>
 
     <div class="h-stats small" id="stats"></div>
-    <div class="small">Keys: H panel · N next · B back · G go · R reset · F full screen</div>
+    <div class="h-row"><button id="bLog" title="Download the event log (L)">Download log</button><button id="bLogClear">Clear log</button></div>
+    <div class="small" id="logCount"></div>
+    <div class="h-stats small" id="logTail"></div>
+    <div class="small">Keys: H panel · N next · B back · G go · R reset · F full screen · L log</div>
   </section>
   <div class="ver" id="sVer"></div>
 </main>
@@ -94,7 +97,7 @@
 <main id="phone">
   <div class="link" id="pLink"><i></i><span id="pLinkText">…</span></div>
   <h1>Build the Drop</h1>
-  <div class="sub">Shake like a salt shaker, <b>on the beat</b>, together with the room.</div>
+  <div class="sub">Shake down–up like a salt shaker, once on every <b>kick drum</b>, together with the room.</div>
 
   <div class="p-stage" id="pStage">
     <div class="p-ring" id="pRing"></div>
@@ -113,7 +116,8 @@
 
   <div class="p-over" id="pStart">
     <h1>Build the Drop</h1>
-    <p>Shake your phone like a salt shaker, on the beat. When the room is in sync, the song grows.</p>
+    <p>Hold your phone firmly and shake it <b>down–up, like a salt shaker</b>: one shake on every <b>kick drum</b> (boom… boom… boom).</p>
+    <p>When the whole room shakes together, the music grows, layer by layer, all the way to the drop.</p>
     <button class="primary" id="pGo">Start</button>
     <p class="small">Uses the motion sensor only (no camera, no microphone). Keep this screen open.</p>
   </div>
@@ -132,6 +136,7 @@
 <script src="synth.js"></script>
 <script src="audio.js"></script>
 <script src="vendor/qrcode.js"></script>
+<script src="log.js"></script>
 <script src="phonelink.js"></script>
 <script src="stage.js"></script>
 <script src="phone.js"></script>

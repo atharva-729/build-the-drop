@@ -17,7 +17,7 @@
 
   function SyncEngine(cfg) {
     this.cfg = Object.assign({}, root.CONFIG || {}, cfg || {});
-    this.phones = new Map();   // id -> { id, name, hits: [ms], lastHeard, energy, seq, lost, got, fake }
+    this.phones = new Map();   // id -> { id, hits: [ms], lastHeard, energy, seq, lost, got, fake, started, motion, lag }
     this.epoch = 0;            // stage ms of a beat (phase 0)
     this.periodMs = this.cfg.shakeEvery * 1000;
     this.layers = 0; this.maxLayers = 6;
@@ -30,12 +30,16 @@
 
   SyncEngine.prototype.setGrid = function (epochMs, periodMs) { this.epoch = epochMs; this.periodMs = periodMs; };
 
-  // A message from a phone. m: { h: [stage-ms hit times], e: energy, seq, n: name }
+  // A message from a phone. m: { t, h: [stage-ms hit times], e: energy, mo: motion sensor working (0/1), seq }
   SyncEngine.prototype.report = function (id, m, now) {
     let p = this.phones.get(id);
-    if (!p) { p = { id, name: "", hits: [], lastHeard: now, energy: 0, seq: 0, lost: 0, got: 0, joined: now, fake: !!m.fake }; this.phones.set(id, p); }
+    let isNew = false;
+    if (!p) { p = { id, hits: [], lastHeard: now, energy: 0, seq: 0, lost: 0, got: 0, joined: now, fake: !!m.fake, started: false, motion: null, lag: 0 }; this.phones.set(id, p); isNew = true; }
     p.lastHeard = now;
-    if (m.n != null) p.name = String(m.n).slice(0, 24);
+    p.isNew = isNew;
+    // a shake report means the phone tapped Start; `mo` says whether its motion sensor is delivering
+    if (m.t === "s" || Array.isArray(m.h)) p.started = true;
+    if (m.mo != null) p.motion = !!m.mo;
     if (typeof m.e === "number") p.energy = Math.max(0, Math.min(1, m.e));
     if (typeof m.seq === "number") {
       if (p.seq && m.seq > p.seq + 1) p.lost += m.seq - p.seq - 1;
@@ -43,9 +47,16 @@
       p.got++;
     }
     if (Array.isArray(m.h)) {
-      for (const t of m.h) if (typeof t === "number" && isFinite(t) && t > now - 10000 && t < now + 2000) p.hits.push(t);
+      let newest = -Infinity;
+      for (const t of m.h) if (typeof t === "number" && isFinite(t) && t > now - 15000 && t < now + 2000) { p.hits.push(t); newest = Math.max(newest, t); }
       p.hits.sort((a, b) => a - b);
-      const cut = now - this.cfg.lookbackMs - 2000;
+      // how late this phone's shakes reach us (batching + network): judge it on its own timeline, so a phone on a
+      // slow network isn't mistaken for one that stopped. Smoothed, and quick to come down when the network recovers.
+      if (newest > -Infinity) {
+        const lag = Math.max(0, Math.min(5000, now - newest));
+        p.lag = lag < p.lag ? p.lag + (lag - p.lag) * 0.5 : p.lag + (lag - p.lag) * 0.2;
+      }
+      const cut = now - this.cfg.lookbackMs - 7000;
       while (p.hits.length && p.hits[0] < cut) p.hits.shift();
       if (p.hits.length > 64) p.hits.splice(0, p.hits.length - 64);
     }
@@ -59,8 +70,11 @@
     const list = [];
     for (const p of this.phones.values()) {
       if (now - p.lastHeard > c.goneMs) { this.phones.delete(p.id); continue; }
-      const alive = now - p.lastHeard <= c.aliveMs;
-      const hs = p.hits.filter((t) => t >= now - c.lookbackMs);
+      // counts towards the room: heard from lately, has tapped Start, and its motion sensor isn't known to be off
+      // (someone who blocked motion can't take part; they shouldn't hold the room back)
+      const alive = now - p.lastHeard <= c.aliveMs && p.started && p.motion !== false;
+      const ref = now - p.lag;   // "now" on this phone's timeline
+      const hs = p.hits.filter((t) => t >= ref - c.lookbackMs && t <= ref + 500);
       let tempo = null, phase = null, steady = 0, onTempo = false;
       if (hs.length >= c.minHits) {
         const iv = []; for (let i = 1; i < hs.length; i++) iv.push(hs[i] - hs[i - 1]);
@@ -69,9 +83,10 @@
         for (const t of hs) { const a = TAU * wrap((t - this.epoch) / P); sx += Math.cos(a); sy += Math.sin(a); }
         phase = wrap(Math.atan2(sy, sx) / TAU); steady = Math.hypot(sx, sy) / hs.length;
         // the most recent shake must be recent: someone who stopped isn't shaking any more
-        onTempo = Math.abs(tempo - P) <= c.tempoTol * P && now - hs[hs.length - 1] < 2.5 * P + 700 && steady >= 0.5;
+        onTempo = Math.abs(tempo - P) <= c.tempoTol * P && ref - hs[hs.length - 1] < 2.5 * P + 700 && steady >= 0.5;
       }
-      list.push({ id: p.id, name: p.name, alive, tempo, phase, steady, onTempo, inSync: false, energy: p.energy, n: hs.length, fake: p.fake });
+      list.push({ id: p.id, alive, tempo, phase, steady, onTempo, inSync: false, energy: p.energy, n: hs.length, fake: p.fake,
+        started: p.started, motion: p.motion, lag: p.lag, heard: now - p.lastHeard <= c.aliveMs });
     }
     const alive = list.filter((x) => x.alive);
     const cands = alive.filter((x) => x.onTempo);
@@ -92,7 +107,8 @@
     let sx = 0, sy = 0; for (const x of cands) { sx += Math.cos(TAU * x.phase); sy += Math.sin(TAU * x.phase); }
     const R = cands.length ? Math.hypot(sx, sy) / cands.length : 0;
     const score = alive.length ? inSync / alive.length : 0;
-    this.last = { now, list, joined: list.length, alive: alive.length, shaking: alive.filter((x) => x.n >= c.minHits).length,
+    this.last = { now, list, joined: list.length, alive: alive.length,
+      noMotion: list.filter((x) => x.heard && x.started && x.motion === false).length, notStarted: list.filter((x) => x.heard && !x.started).length, shaking: alive.filter((x) => x.n >= c.minHits).length,
       onTempo: cands.length, inSync, score, centre: best, R, win, inZone: alive.length > 0 && inSync > 0 && score >= c.syncShare };
     return this.last;
   };
@@ -121,7 +137,7 @@
   // A fake phone shakes at the target period with human timing jitter. `synced` phones lock to a shared phase;
   // others pick their own phase and drift (tempo off by a few %).
   function FakePhone(opts) {
-    this.o = Object.assign({ synced: true, jitterMs: 40, phase: 0, tempoErr: 0, idle: false }, opts || {});
+    this.o = Object.assign({ synced: true, jitterMs: 40, phase: 0, tempoErr: 0, idle: false, miss: 0 }, opts || {});
     this.next = null;
   }
   // Hits between t0 and t1 (ms) for a grid of (epoch, period). Returns an array of times.
@@ -135,7 +151,7 @@
     }
     while (this.next < t1) {
       const j = gauss() * o.jitterMs;
-      if (this.next >= t0) out.push(this.next + j);
+      if (this.next >= t0 && !(o.miss && Math.random() < o.miss)) out.push(this.next + j);
       if (o.synced) {
         // re-lock to the grid each beat, like a person following the music
         const k = Math.round((this.next - epoch) / period) + 1;

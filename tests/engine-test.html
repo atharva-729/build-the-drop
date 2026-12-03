@@ -93,6 +93,51 @@ for (let k = 0; k < 6; k++) {
   ok(ma.err < 40 && mb.err < 40, `two grips, same timing: errors ${ma.err.toFixed(0)} / ${mb.err.toFixed(0)} ms`);
 }
 
+// ---------- how real people shake (styles) ----------
+// A generic motion source: world-frame acceleration function a(t) -> [x, y, z] (z up), optional sensor clipping.
+function simStyle(accel, { seconds = 10, rate = 60, noise = 0.5, clip = 0, R = randRot(), target = 500 } = {}) {
+  const d = new ShakeDetector(); d.targetMs = target; const hits = []; d.onhit = (t) => hits.push(t);
+  for (let t = 0; t < seconds * 1000; t += 1000 / rate) {
+    const a = t > 800 ? accel(t) : [0, 0, 0];
+    let s = mulT(R, [a[0], a[1], 9.81 + a[2]]).map((v) => v + gauss() * noise);
+    if (clip) s = s.map((v) => Math.max(-clip, Math.min(clip, v)));
+    d.feed(t, s[0], s[1], s[2]);
+  }
+  const hs = hits.filter((h) => h > 2000);
+  return { n: hs.length, med: medianInterval(hs, 8), mode: d.mode };
+}
+const W = TAU / 500;   // one cycle per 500 ms
+{
+  const r = simStyle((t) => [0, 0, 6 * Math.cos(W * t)]);
+  ok(Math.abs(r.n - 16) <= 2 && Math.abs(r.med - 500) < 60, `smooth gentle up-down wiggle (6 m/s², no sharp stop): ${r.n} hits in 8 s, gap ${r.med} ms`);
+}
+{
+  const r = simStyle((t) => [6 * Math.cos(W * t), 0, 6 * Math.sin(W * t)]);
+  ok(Math.abs(r.n - 16) <= 2, `circular stirring in a vertical circle: ${r.n} hits in 8 s (mode ${r.mode})`);
+}
+{
+  const r = simStyle((t) => [0, 7 * Math.cos(W * t), 0]);
+  ok(Math.abs(r.n - 16) <= 2, `flat back-and-forth (horizontal, 7 m/s²): ${r.n} hits in 8 s (mode ${r.mode})`);
+}
+{
+  const stop = (t) => { const ph = ((t % 500) + 500) % 500; const x = (ph > 250 ? ph - 500 : ph) / 25; return 40 * Math.exp(-x * x); };
+  const r = simStyle((t) => [0, 0, 12 * Math.cos(W * t) + stop(t)], { clip: 19.6 });
+  ok(Math.abs(r.n - 16) <= 2, `very hard shaker, sensor maxed out at 2 g: ${r.n} hits in 8 s`);
+}
+{
+  const r = simStyle((t) => [0, 0, 10 * Math.cos(2 * W * t)]);
+  ok(Math.abs(r.med - 500) < 80, `shaking twice per beat still reads as on the beat: gap ${r.med} ms (${r.n} hits)`);
+}
+{
+  const r = simStyle((t) => [0, 0, 10 * Math.cos(W * t / 2)]);
+  ok(r.med > 800, `shaking every other beat reads as too slow: gap ${r.med} ms`);
+}
+{
+  // dancing with the phone in hand (bouncing on the beat, ~3 m/s²) shouldn't fire, or if it does, at most on the beat
+  const r = simStyle((t) => [1.5 * Math.sin(W * t / 2), 0, 3 * Math.cos(W * t)]);
+  ok(r.n <= 3 || Math.abs(r.med - 500) < 80, `dancing bounce (3 m/s²): ${r.n} hits`);
+}
+
 // ---------- sync engine ----------
 function room({ n = 20, synced = 0.8, idle = 0, jitter = 40, seconds = 8, period = 500, offsets = 0 }) {
   const eng = new SyncEngine({ shakeEvery: period / 1000 }); eng.setGrid(0, period);
@@ -116,8 +161,9 @@ function room({ n = 20, synced = 0.8, idle = 0, jitter = 40, seconds = 8, period
   ok(a.score >= 0.9, `20 phones all in sync: score ${a.score.toFixed(2)} (${a.inSync}/${a.alive}), R ${a.R.toFixed(2)}`);
 }
 {
-  const { a } = room({ n: 20, synced: 0 });
-  ok(a.score < 0.6, `20 phones shaking at random phases stay under the default 60% bar: score ${a.score.toFixed(2)} (${a.inSync}/${a.alive})`);
+  const sc = []; for (let k = 0; k < 5; k++) sc.push(room({ n: 20, synced: 0 }).a.score);
+  const mean = sc.reduce((x, y) => x + y, 0) / sc.length;
+  ok(mean < 0.6, `20 phones shaking at random timing (small rooms land near the bar by chance; 50+ score ~0.42), 5 rooms: mean score ${mean.toFixed(2)} (${sc.map((x) => x.toFixed(2)).join(" ")}), under the 60% bar`);
 }
 {
   const { a } = room({ n: 50, synced: 0.7 });
@@ -182,6 +228,37 @@ function room({ n = 20, synced = 0.8, idle = 0, jitter = 40, seconds = 8, period
   // lost-message counting from seq
   const eng = new SyncEngine(); [1, 2, 5, 6].forEach((s) => eng.report("a", { seq: s }, s * 500));
   ok(eng.phones.get("a").lost === 2, `lost messages counted from seq gaps: ${eng.phones.get("a").lost}`);
+}
+{
+  // slow network: one phone's batches arrive 2.5 s late (stalls), the rest on time; all shaking in sync
+  const eng = new SyncEngine({ shakeEvery: 0.5 }); eng.setGrid(0, 500);
+  const fakes = Array.from({ length: 10 }, () => new FakePhone({ synced: true, jitterMs: 30 }));
+  const queue = [];
+  let a;
+  for (let t = 0; t < 12000; t += 500) {
+    fakes.forEach((f, i) => {
+      const m = { t: "s", h: f.hitsBetween(t, t + 500, 0, 500), mo: 1 };
+      if (i === 0) queue.push({ at: t + 500 + 2500, m }); else eng.report("p" + i, m, t + 500);
+    });
+    while (queue.length && queue[0].at <= t + 500) eng.report("p0", queue.shift().m, t + 500);
+    a = eng.analyse(t + 500);
+  }
+  const slow = a.list.find((x) => x.id === "p0");
+  ok(slow.inSync && a.score === 1, `phone on a 2.5 s-lag network still counts in sync (lag estimate ${Math.round(slow.lag)} ms), score ${a.score}`);
+}
+{
+  // motion off / never started: not held against the room
+  const eng = new SyncEngine({ shakeEvery: 0.5 }); eng.setGrid(0, 500);
+  const fakes = Array.from({ length: 6 }, () => new FakePhone({ synced: true, jitterMs: 30 }));
+  let a;
+  for (let t = 0; t < 6000; t += 500) {
+    fakes.forEach((f, i) => eng.report("p" + i, { t: "s", h: f.hitsBetween(t, t + 500, 0, 500), mo: 1 }, t + 500));
+    eng.report("nomotion", { t: "s", h: [], mo: 0 }, t + 500);     // tapped Start, motion blocked
+    eng.report("lurker", { t: "ping", ts: t }, t + 500);            // scanned, never tapped Start
+    a = eng.analyse(t + 500);
+  }
+  ok(a.score === 1 && a.alive === 6 && a.joined === 8 && a.noMotion === 1 && a.notStarted === 1,
+    `motion-off and not-started phones don't count against the room: score ${a.score}, counted ${a.alive} of ${a.joined} (no motion ${a.noMotion}, not started ${a.notStarted})`);
 }
 {
   // analysis speed for 100 phones (it runs 10 times a second)

@@ -17,7 +17,7 @@
 (function (root) {
   "use strict";
   root.SONGS = [
-    { id: "demo", title: "Demo beat (built in)", synth: true },
+    { id: "demo", title: "Party EDM (built in)", synth: true },
     // Made with tools/make_layers.py (orchestral music: layers by sound type and pitch range, they add up to the
     // original). The loop is the main theme (32 beats); when complete it plays on through the finale.
     // The one song in the repo (free to use), so the stage works from GitHub Pages too: the layers are cut to the

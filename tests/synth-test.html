@@ -5,43 +5,98 @@
 <script src="../synth.js"></script>
 <script>
 "use strict";
+// Offline checks for the built-in party track. Add ?wav to also encode listening files (window.__wavs, base64 WAVs).
 const out = document.getElementById("out");
 const lines = [];
 let fails = 0;
 const log = (s) => { lines.push(s); out.textContent = lines.join("\n"); };
 const check = (ok, msg) => { if (!ok) fails++; log((ok ? "PASS " : "FAIL ") + msg); };
+const WANT_WAV = /wav/.test(location.search);
 
-const SR = 44100, SPB = 0.48, BARS = 8;
+const SR = 44100, SPB = 0.48, BARS = 8, T0 = 0.05, BAR = 4 * SPB;
+const db = (r) => (20 * Math.log10(r)).toFixed(1) + " dB";
 
-function stats(buf, from) {
+function stats(buf, from, to) {
   let nan = 0, peak = 0, sum = 0, n = 0;
+  const a = Math.max(0, Math.floor(from * SR)), b = Math.min(buf.length, to != null ? Math.floor(to * SR) : buf.length);
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c);
-    for (let i = Math.floor(from * SR); i < d.length; i++) {
+    for (let i = a; i < b; i++) {
       const x = d[i];
       if (!Number.isFinite(x)) { nan++; continue; }
-      const a = Math.abs(x); if (a > peak) peak = a; sum += x * x; n++;
+      const ax = Math.abs(x); if (ax > peak) peak = ax; sum += x * x; n++;
     }
   }
   return { nan, peak, rms: Math.sqrt(sum / Math.max(1, n)) };
 }
+const rmsOf = (buf, from, to) => stats(buf, from, to).rms;
 
+// Low band (four one-pole low-passes at 100 Hz, 24 dB/octave) of the mono mix: where the kick lives.
+function lowBand(buf) {
+  const L = buf.getChannelData(0), R = buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0), y = new Float32Array(buf.length);
+  const k = 1 - Math.exp(-2 * Math.PI * 100 / SR);
+  let s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+  for (let i = 0; i < y.length; i++) { s1 += k * ((L[i] + R[i]) / 2 - s1); s2 += k * (s1 - s2); s3 += k * (s2 - s3); s4 += k * (s3 - s4); y[i] = s4; }
+  return y;
+}
+function bandRms(y, from, to) {
+  let sum = 0, n = 0;
+  for (let i = Math.max(0, Math.floor(from * SR)); i < Math.min(y.length, Math.floor(to * SR)); i++) { sum += y[i] * y[i]; n++; }
+  return Math.sqrt(sum / Math.max(1, n));
+}
+// Kick onsets: low-band energy just after each beat vs just before it (the last half 16th). One ratio per beat.
+function kickRatios(buf, firstBeat, nBeats, t0, spb) {
+  const y = lowBand(buf), r = [], pre = Math.min(0.07, spb / 8);
+  for (let k = firstBeat; k < firstBeat + nBeats; k++) {
+    const tb = t0 + k * spb;
+    r.push(bandRms(y, tb, tb + 0.06) / Math.max(1e-6, bandRms(y, tb - pre, tb - 0.008)));
+  }
+  return r;
+}
+
+// Static render: everything set before start(), scheduled in one go.
 async function render(layers, opts = {}) {
-  const secs = BARS * 4 * SPB + 0.5;
+  const bars = opts.bars || BARS, secs = bars * BAR + 0.5;
   const oc = new OfflineAudioContext(2, Math.ceil(secs * SR), SR);
   const beat = DemoBeat.create(oc, oc.destination);
   beat.setBeat(SPB);
   if (opts.solo != null) beat._solo = opts.solo;
-  if (opts.click === false) beat.setClick(false);
+  if (opts.click) beat.setClick(true);
+  if (opts.drums === false) beat.setDrums(false);
   beat.setLayers(layers);
-  beat.start(0.05, { timer: false });
-  beat._scheduleUntil(BARS * 4 * SPB + 0.05);
-  if (opts.hit) { /* hit() uses ctx.currentTime (0) in offline mode */ beat.hit(); }
+  beat.start(T0, { timer: false });
+  beat._scheduleUntil(bars * BAR + T0);
+  if (opts.hit) beat.hit();   // hit() uses ctx.currentTime (0) in offline mode
   const buf = await oc.startRendering();
-  return { buf, st: stats(buf, 4 * SPB) };   // skip the first bar (fade-in)
+  return { buf, st: stats(buf, BAR) };   // skip the first bar
 }
 
-function wav(buf, seconds) {   // 16-bit stereo WAV as a data URL-able Blob
+// "Live" render: the context suspends every 50 ms; `each(t, beat)` runs, then the scheduler looks 150 ms ahead,
+// like the real 25 ms timer. Use it for anything that depends on when calls happen.
+async function live(secs, each, opts = {}) {
+  const oc = new OfflineAudioContext(2, Math.ceil(secs * SR), SR);
+  const beat = DemoBeat.create(oc, oc.destination);
+  beat.setBeat(opts.spb || SPB);
+  if (opts.solo != null) beat._solo = opts.solo;
+  if (opts.drums === false) beat.setDrums(false);
+  beat.setLayers(opts.layers || 0);
+  if (opts.tension != null) beat.setTension(opts.tension);
+  beat.start(T0, { timer: false });
+  beat._scheduleUntil(0.2);
+  const STEP = 0.05;
+  for (let i = 1; i * STEP < secs - 0.06; i++) {
+    const t = i * STEP;
+    oc.suspend(t).then(() => {
+      try { if (each) each(oc.currentTime, beat); beat._scheduleUntil(oc.currentTime + 0.15); }
+      catch (e) { check(false, "exception in live render: " + e); }
+      oc.resume();
+    });
+  }
+  const buf = await oc.startRendering();
+  return { buf, beat };
+}
+
+function wav(buf, seconds) {   // 16-bit stereo WAV, base64
   const n = Math.min(buf.length, Math.floor(seconds * SR)), ch = buf.numberOfChannels;
   const ab = new ArrayBuffer(44 + n * ch * 2), v = new DataView(ab);
   const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
@@ -50,35 +105,104 @@ function wav(buf, seconds) {   // 16-bit stereo WAV as a data URL-able Blob
   v.setUint32(28, SR * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * ch * 2, true);
   const d = []; for (let c = 0; c < ch; c++) d.push(buf.getChannelData(c));
   let o = 44; for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { v.setInt16(o, Math.max(-1, Math.min(1, d[c][i])) * 32767, true); o += 2; }
-  return new Uint8Array(ab);
+  const u = new Uint8Array(ab);
+  let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 (async () => {
   try {
-    check(Array.isArray(DemoBeat.LAYERS) && DemoBeat.LAYERS.join() === "drums,bass,chords,synth,melody,vocals", "LAYERS order");
+    check(DemoBeat.LAYERS.join() === "bass,chords,arp,lead,vocals,drop", "LAYERS order");
+    check(DemoBeat.NAMES.join() === "Bass,Chords,Arp,Lead,Vocals,DROP!", "NAMES");
 
-    // Layers 0..6 cumulatively
+    // ---- layers 0..6, cumulatively (0 = drums only) ----
     const rms = [];
-    let full = null;
     for (let n = 0; n <= 6; n++) {
-      const { buf, st } = await render(n);
-      if (n === 6) full = buf;
+      const { st } = await render(n);
       rms.push(st.rms);
       check(st.nan === 0, `layers=${n}: no NaN (${st.nan})`);
       check(st.peak < 1.0, `layers=${n}: peak ${st.peak.toFixed(3)} < 1.0, rms ${st.rms.toFixed(4)}`);
     }
-    for (let n = 1; n <= 6; n++) check(rms[n] > rms[n - 1], `rms rises ${n - 1}->${n}: ${rms[n - 1].toFixed(4)} -> ${rms[n].toFixed(4)}`);
+    check(rms[0] > 0.05, `layers=0: the drums play (rms ${rms[0].toFixed(4)})`);
+    for (let n = 1; n <= 6; n++) check(rms[n] > rms[n - 1], `rms rises ${n - 1}->${n}: ${rms[n - 1].toFixed(4)} -> ${rms[n].toFixed(4)} (${db(rms[n] / rms[n - 1])})`);
+    check(rms[6] / rms[5] > 1.25, `the drop is clearly louder than layer 5: ${db(rms[6] / rms[5])}`);
 
-    // Each layer alone (click off)
-    for (let i = 0; i < 6; i++) {
-      const { st } = await render(6, { solo: i, click: false });
-      check(st.nan === 0 && st.rms > 0.005, `solo ${DemoBeat.LAYERS[i]}: rms ${st.rms.toFixed(4)} peak ${st.peak.toFixed(3)}`);
+    // ---- kick on every beat from the very first one, no click by default ----
+    {
+      const { buf } = await render(0, { bars: 4 });
+      const r = kickRatios(buf, 0, 16, T0, SPB), worst = Math.min(...r);
+      check(worst > 8, `drums alone: kick onset on all 16 beats, beat 0 included (worst onset ratio ${worst.toFixed(1)}, beat 0 ${r[0].toFixed(1)})`);
     }
-    { const { st } = await render(0, { click: false }); check(st.rms < 1e-4, `layers=0, click off: silent (rms ${st.rms.toExponential(2)})`); }
-    { const { st } = await render(0); check(st.rms > 0.002, `click alone audible (rms ${st.rms.toFixed(4)})`); }
-    { const { st } = await render(6, { hit: true }); check(st.nan === 0 && st.peak < 1, `full mix + hit: peak ${st.peak.toFixed(3)}`); }
+    { const { st } = await render(0, { drums: false }); check(st.rms < 1e-4, `drums off, click default: silent, so the click defaults to off (rms ${st.rms.toExponential(2)})`); }
+    { const { st } = await render(0, { drums: false, click: true }); check(st.rms > 0.001 && st.rms < 0.02, `click on: a quiet tick (rms ${st.rms.toFixed(4)})`); }
 
-    // Tempo changes keep grid() consistent
+    // ---- each part alone ----
+    { const { st } = await render(6, { solo: "drums" }); check(st.nan === 0 && st.rms > 0.05, `solo drums: rms ${st.rms.toFixed(4)} peak ${st.peak.toFixed(3)}`); }
+    for (let i = 0; i < 6; i++) {
+      const { st } = await render(6, { solo: i });
+      check(st.nan === 0 && st.rms > 0.01, `solo ${DemoBeat.LAYERS[i]}: rms ${st.rms.toFixed(4)} peak ${st.peak.toFixed(3)}`);
+    }
+
+    // ---- setTension: riser and roll audible, smooth, nothing at 0 ----
+    {
+      const at = async (x, solo) => (await live(4 * BAR + 0.3, null, { solo, tension: x, drums: false })).buf;
+      const b0 = await at(0, "build"), b1 = await at(1, "build");
+      check(rmsOf(b0, 0.5) < 1e-4, `tension 0: no riser (rms ${rmsOf(b0, 0.5).toExponential(2)})`);
+      check(rmsOf(b1, 1) > 0.02, `tension 1: riser audible (rms ${rmsOf(b1, 1).toFixed(4)})`);
+      const roll = [];
+      for (const x of [0.05, 0.3, 0.6, 0.9]) roll.push(rmsOf(await at(x, "roll"), BAR));
+      check(roll[0] < 1e-4, `tension 0.05: no snare roll (rms ${roll[0].toExponential(2)})`);
+      check(roll[1] > 0.005 && roll[2] > roll[1] && roll[3] > roll[2], `snare roll gets denser/louder: ${roll.slice(1).map((r) => r.toFixed(4)).join(" < ")}`);
+      // jump 0 -> 1 at 1 s and back to 0 at 3 s: the level must glide (no step = no click)
+      const { buf } = await live(4.5, (t, b) => b.setTension(t >= 1 && t < 3 ? 1 : 0), { solo: "build", drums: false });
+      const after = rmsOf(buf, 1.0, 1.02), full = rmsOf(buf, 2.4, 2.9), fall = rmsOf(buf, 3.0, 3.02), justBefore = rmsOf(buf, 2.96, 2.98);
+      check(after < 0.35 * full, `tension jump up glides: first 20 ms at ${(after / full).toFixed(2)} of full level`);
+      check(fall > 0.5 * justBefore && rmsOf(buf, 3.8, 4.4) < 0.05 * full, `tension jump down glides, then silent (${(fall / justBefore).toFixed(2)}, tail ${(rmsOf(buf, 3.8, 4.4) / full).toFixed(3)})`);
+      // jittery tension on the full mix: still clean
+      const j = await live(8, (t, b) => b.setTension(Math.random()), { layers: 6 });
+      const sj = stats(j.buf, 0);
+      check(sj.nan === 0 && sj.peak < 1, `full mix with jittery tension: no NaN, peak ${sj.peak.toFixed(3)}`);
+    }
+
+    // ---- hit() ----
+    {
+      const { buf } = await live(3, (t, b) => { if (Math.abs(t - 1) < 0.026) b.hit(); }, { drums: false });
+      check(rmsOf(buf, 0.2, 0.95) < 1e-4 && rmsOf(buf, 1.0, 2.0) > 0.05, `hit(): impact audible (rms ${rmsOf(buf, 1.0, 2.0).toFixed(4)}), silent before`);
+      const { st } = await render(6, { hit: true });
+      check(st.nan === 0 && st.peak < 1, `full mix + hit: peak ${st.peak.toFixed(3)}`);
+      const oc = new OfflineAudioContext(2, SR, SR), b = DemoBeat.create(oc, oc.destination);
+      b.hit();   // never started
+      const s2 = stats(await oc.startRendering(), 0);
+      check(s2.nan === 0 && s2.rms > 0.01, `hit() before start(): audible (rms ${s2.rms.toFixed(4)})`);
+    }
+
+    // ---- the drop: unlocked mid-bar -> one beat of silence -> everything on the downbeat ----
+    {
+      const unlockAt = T0 + 2 * BAR + 1.5 * SPB, barDrop = T0 + 3 * BAR;
+      const { buf } = await live(T0 + 7 * BAR + 0.3, (t, b) => {
+        b.setTension(Math.min(1, t / (2 * BAR)));
+        if (t >= unlockAt && b.layers < 6) { b.setLayers(6); b.hit(); }
+        if (b.layers === 6) b.setTension(0);
+      }, { layers: 5 });
+      const gapR = rmsOf(buf, barDrop - SPB + 0.03, barDrop - 0.01), beforeR = rmsOf(buf, barDrop - 2 * SPB + 0.01, barDrop - SPB);
+      check(gapR < 0.15 * beforeR, `pre-drop gap: last beat before the drop ${db(gapR / beforeR)} vs the beat before`);
+      const downR = rmsOf(buf, barDrop, barDrop + 0.25);
+      check(downR > 3 * gapR, `impact on the drop downbeat (${db(downR / gapR)} over the gap)`);
+      const l5 = rmsOf(buf, T0 + 0.1, T0 + 2 * BAR), dr = rmsOf(buf, barDrop + BAR, barDrop + 4 * BAR);
+      check(dr > 1.25 * l5, `drop louder than layer 5 in a live run: ${db(dr / l5)}`);
+      check(stats(buf, 0).peak < 1, `drop run peak ${stats(buf, 0).peak.toFixed(3)}`);
+      const r = kickRatios(buf, 0, 28, T0, SPB).filter((x, k) => k < 11 || k > 12);   // all beats except the gap
+      check(Math.min(...r) > 2.5, `kick heard on every beat around the drop (worst onset ratio ${Math.min(...r).toFixed(1)})`);
+      if (Math.min(...r) <= 2.5) log("     ratios " + r.map((x) => x.toFixed(1)).join(" "));
+      // unlocked too late for a whole beat of silence: no gap, the drop still lands on the bar line
+      const late = T0 + 2 * BAR + 3.6 * SPB;
+      const L = (await live(T0 + 5 * BAR, (t, b) => { if (t >= late && b.layers < 6) { b.setLayers(6); b.hit(); b.setTension(0); } }, { layers: 5 })).buf;
+      const g2 = rmsOf(L, barDrop - SPB + 0.03, barDrop - 0.01), b2 = rmsOf(L, barDrop - 2 * SPB + 0.01, barDrop - SPB);
+      const d2 = rmsOf(L, barDrop + 0.1, barDrop + BAR), l52 = rmsOf(L, T0 + 0.1, T0 + 2 * BAR);
+      check(g2 > 0.5 * b2 && d2 > 1.2 * l52, `late unlock: no gap (${db(g2 / b2)}), drop lands on the bar line (${db(d2 / l52)})`);
+    }
+
+    // ---- tempo changes keep grid() consistent ----
     {
       const oc = new OfflineAudioContext(2, SR, SR);
       const beat = DemoBeat.create(oc, oc.destination);
@@ -109,29 +233,76 @@ function wav(buf, seconds) {   // 16-bit stereo WAV as a data URL-able Blob
       check(Math.abs(g.beat - 0.7) < 1e-9, `grid(late).beat = ${g.beat}`);
       beat.setBeat(NaN); beat.setBeat("x"); beat.setLayers(-3); beat.setLayers(99); beat.setLayers(NaN);
       check(beat.layers === 0, "bad inputs ignored / clamped");
-      beat.stop(); beat.stop();
-      check(!beat.running, "stop() twice is safe");
+      beat.setTension(NaN); beat.setTension("x"); beat.setTension(undefined);
+      check(beat.tension === 0, "setTension: bad values ignored");
+      beat.setTension(-4); const lo = beat.tension; beat.setTension(9); const hi = beat.tension; beat.setTension("0.5");
+      check(lo === 0 && hi === 1 && beat.tension === 0.5, `setTension clamps to 0..1 (${lo}, ${hi}, ${beat.tension})`);
+      beat._solo = "nonsense"; beat.setDrums(); beat.setDrums(false); beat.setDrums(true); beat.setClick("yes"); beat.setClick(0);
+      beat.stop(); beat.stop(); beat.hit(); beat.setTension(1); beat.setLayers(6);
+      check(!beat.running, "stop() twice, then hit/setTension/setLayers while stopped: safe");
     }
 
-    // Live start/stop on a real AudioContext (may be suspended headless; only checks it does not throw)
+    // ---- tempo range: fast and slow, full mix, still clean ----
+    for (const spb of [0.35, 0.75]) {
+      const { buf } = await live(10, (t, b) => b.setTension((t % 3) / 3), { layers: 6, spb });
+      const s = stats(buf, 0), r = kickRatios(buf, 0, Math.floor(9 / spb), T0, spb);
+      check(s.nan === 0 && s.peak < 1 && Math.min(...r) > (spb < 0.4 ? 2 : 2.5), `tempo ${spb}s/beat${spb < 0.4 ? " (fastest: kick tails overlap)" : ""}: peak ${s.peak.toFixed(3)}, kick on every beat (worst ${Math.min(...r).toFixed(1)})`);
+      if (Math.min(...r) <= 2.5) log("     ratios " + r.map((x) => x.toFixed(1)).join(" "));
+    }
+
+    // ---- the whole game, as the stage plays it (also the listening file) ----
+    {
+      // drums 4 bars; then per layer 4 bars of tension 0 -> 1, unlock at beat 2.4 of the 4th bar; the drop plays 8 bars
+      const segStart = (j) => T0 + (4 + 4 * j) * BAR, total = T0 + 36 * BAR + 1;
+      const unlocked = [];
+      const { buf } = await live(total, (t, b) => {
+        let x = 0;
+        for (let j = 0; j < 6; j++) {
+          const s = segStart(j), u = s + 3.6 * BAR;
+          if (t >= s && t < u) x = Math.min(1, (t - s) / (3.6 * BAR));
+          if (t >= u && !unlocked[j]) { unlocked[j] = true; b.setLayers(j + 1); b.hit(); }
+        }
+        if (Math.round(t * 20) % 2 === 0) b.setTension(x);   // ~10 times a second
+      });
+      const s = stats(buf, 0);
+      check(s.nan === 0 && s.peak < 1, `full game run (${total.toFixed(0)} s): no NaN, peak ${s.peak.toFixed(3)}`);
+      const r = kickRatios(buf, 0, 16, T0, SPB);
+      check(Math.min(...r) > 8, `game run: kick on each of the first 16 beats (worst ${Math.min(...r).toFixed(1)})`);
+      const per = [rmsOf(buf, T0, T0 + 4 * BAR)];
+      for (let j = 0; j < 6; j++) per.push(rmsOf(buf, segStart(j) + 4 * BAR, segStart(j) + 4 * BAR + 2 * BAR));
+      log("     level per stage (first 2 bars after each unlock): " + per.map((v) => v.toFixed(3)).join(" "));
+      const dropAt = segStart(6), gapR = rmsOf(buf, dropAt - SPB + 0.03, dropAt - 0.01), pre = rmsOf(buf, dropAt - 2 * SPB, dropAt - SPB);
+      check(gapR < 0.15 * pre, `game run: pre-drop gap ${db(gapR / pre)}`);
+      const v5 = rmsOf(buf, segStart(5), segStart(5) + 2 * BAR), d = rmsOf(buf, dropAt + 2 * BAR, dropAt + 8 * BAR);
+      check(d > 1.25 * v5, `game run: drop vs layer 5 (no tension) ${db(d / v5)}`);
+      if (WANT_WAV) {
+        window.__wavs = { "edm-progression.wav": wav(buf, total) };
+        const drop = await live(20.5, null, { layers: 6 });
+        window.__wavs["edm-drop.wav"] = wav(drop.buf, 20.5);
+        log("     WAVs encoded");
+      }
+    }
+
+    // ---- live start/stop on a real AudioContext (may be suspended headless; only checks it does not throw) ----
     try {
       const ac = new AudioContext();
       const b = DemoBeat.create(ac, ac.destination);
       const got = [];
       b.onBeat = (k, t) => got.push([k, t, ac.currentTime]);
-      b.start(ac.currentTime + 0.05); b.setLayers(6); b.setClick(false); b.hit(); b.setBeat(0.6);
-      await new Promise((r) => setTimeout(r, 1500));
-      b.setLayers(2);
+      b.start(ac.currentTime + 0.05); b.setLayers(5); b.setTension(0.8); b.hit(); b.setBeat(0.6);
+      await new Promise((r) => setTimeout(r, 800));
+      b.setLayers(6); b.hit(); b.setTension(0);
+      await new Promise((r) => setTimeout(r, 1000));
+      b.setLayers(2); b.setTension(0.3);
       await new Promise((r) => setTimeout(r, 300));
       b.stop(); b.destroy(); ac.close();
-      check(true, "live AudioContext start/setLayers/hit/stop: no exceptions");
+      check(true, "live AudioContext start/setLayers/setTension/hit/stop: no exceptions");
       if (ac.state !== "suspended" && got.length) {
         const ahead = got.every(([, t, now]) => t >= now - 0.001 && t - now < 0.3);
         check(got.length >= 2 && got[0][0] === 0 && ahead, `live timer scheduler: ${got.length} beats, scheduled slightly ahead of time`);
       } else log("SKIP live timer check (AudioContext suspended, state=" + ac.state + ")");
     } catch (e) { check(false, "live AudioContext: " + e); }
 
-    if (full) window.__wav = wav(full, 20);
     log(fails ? `\n${fails} FAILED` : "\nALL PASS");
   } catch (e) {
     log("FAIL exception: " + (e && e.stack || e));

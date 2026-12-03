@@ -13,6 +13,8 @@
   const MIX_GAIN = [0.45, 0.55, 0.65, 0.75, 0.85, 0.93, 1];
 
   // Music beat for a shake interval: the shake interval itself if it's a danceable beat, else halved/doubled.
+  // the built-in beat names its own layers (it starts with drums already playing)
+  const demoLayers = () => ((root.DemoBeat && root.DemoBeat.LAYERS) || LAYERS).slice();
   function musicBeatFor(shake) { let b = shake; while (b > 0.76) b /= 2; while (b < 0.34) b *= 2; return b; }
 
   function AudioEngine() {
@@ -23,8 +25,8 @@
     this.stems = null;           // { name: { buf, src, gain } }
     this.mix = null;             // { buf, src, filter, gain }
     this.start = 0;              // ctx time the song sources started
-    this.layerList = LAYERS.slice();
-    this.clickOn = true; this.autoClick = true;
+    this.layerList = demoLayers();
+    this.clickOn = false; this.autoClick = true;
     this.error = null;
   }
 
@@ -57,10 +59,10 @@
         this.layerList = LAYERS.slice();
         if (onProgress) onProgress("loading song…");
         this.mix = { buf: await this.fetchDecode(song.file) };
-      } else this.layerList = LAYERS.slice();
+      } else this.layerList = demoLayers();
     } catch (e) {
       this.error = `Couldn't load "${song.title}": ${e.message}. Using the demo beat.`;
-      this.kind = "demo"; this.layerList = LAYERS.slice(); this.stems = null; this.mix = null; this.defs = null;
+      this.kind = "demo"; this.layerList = demoLayers(); this.stems = null; this.mix = null; this.defs = null;
     }
     this.setShakeEvery(this.shakeEvery);
   };
@@ -190,6 +192,7 @@
   };
   AudioEngine.prototype.names = function () {
     if (this.kind === "stems" && this.defs) return this.defs.map((d) => d.name);
+    if (this.kind === "demo" && root.DemoBeat && root.DemoBeat.NAMES) return root.DemoBeat.NAMES.slice(0, this.layerList.length);
     return this.layerList.map((n, i) => this.kind === "mix" ? "Level " + (i + 1) : LAYER_NAMES[n]);
   };
 

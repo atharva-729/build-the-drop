@@ -3,10 +3,10 @@
 (function (root) {
   "use strict";
   root.CONFIG = {
-    VERSION: "v1.2",
+    VERSION: "v1.3",
 
     // ---- the game (host panel) ----
-    shakeEvery: 0.5,      // * seconds between shakes people should hit (0.5 = 120 a minute). The demo beat follows it.
+    shakeEvery: 0.48,     // * seconds between shakes people should hit (0.48 = 125 a minute). The built-in beat follows it.
     syncShare: 0.6,       // * share of the room (phones heard from lately) that must be in sync
     windowMs: 90,         // * a phone is "in sync" if its shakes land within ± this many ms of the biggest group's
     tempoTol: 0.25,       // * a phone's shake interval may be off the target by this fraction (0.25 = ±25%)
@@ -16,7 +16,7 @@
 
     // ---- shake detection (phone) ----
     shake: {
-      minPeak: 6,         // m/s²: a jolt must reach at least this to count as a shake
+      minPeak: 4.5,       // m/s²: a jolt must reach at least this to count as a shake (low: gentle shakers count)
       relPeak: 0.4,       // ... and at least this share of the phone's recent strongest jolts (adapts to gentle shakers)
       minGapFrac: 0.6,    // two shakes at least this share of the target interval apart (stops double counting)
       minGapMs: 150,      // ... and never closer than this
