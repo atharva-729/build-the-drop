@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   root.CONFIG = {
-    VERSION: "v1.0",
+    VERSION: "v1.1",
 
     // ---- the game (host panel) ----
     shakeEvery: 0.5,      // * seconds between shakes people should hit (0.5 = 120 a minute). The demo beat follows it.
