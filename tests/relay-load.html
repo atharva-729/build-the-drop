@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>relay load test</title></head>
+<body><pre id="out">running…</pre>
+<!-- Load test through the REAL public relay: a stage listener (SyncEngine, pongs, heartbeats) and N simulated phones
+     (tools/fakephone.js) in one page, each phone on its own connection with a skewed clock.
+     ?n=50&sync=0.8&secs=40&send=500  -> results as JSON in #out (and window.__result). Run: tests/run_load.py -->
+<script src="../config.js"></script>
+<script src="../relay.js"></script>
+<script src="../sync.js"></script>
+<script src="../tools/fakephone.js"></script>
+<script>
+"use strict";
+const q = new URLSearchParams(location.search);
+const N = +q.get("n") || 20, SYNC = q.has("sync") ? +q.get("sync") : 0.8, SECS = +q.get("secs") || 40, SEND = +q.get("send") || 500;
+const WARM = Math.min(15, SECS / 3), GAP = +q.get("gap") || 40;   // gap: ms between phones joining
+const R = Relay, room = "LT" + R.newRoom(4), T = R.topics(room);
+const eng = new SyncEngine({ shakeEvery: 0.5 });
+const epoch = performance.now(), period = 500;
+eng.setGrid(epoch, period);
+const st = { connectMs: [], recv: 0, recvS: 0, recvPing: 0, lags: [], scores: [], inSync: [], perSec: [], t0: 0, connected: 0, connectFail: 0 };
+const out = document.getElementById("out");
+const show = (o) => { out.textContent = JSON.stringify(o, null, 1); window.__result = o; };
+const pct = (a, p) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))]); };
+
+(async () => {
+  const stage = await new R.Mqtt(R.BROKERS[0].url).connect();
+  const pre = (R.PREFIX + room + "/p/").length;
+  const phones = [];
+  const skewOf = new Map();
+  stage.subscribe(T.phones);
+  stage.onmessage = (topic, s) => {
+    const id = topic.slice(pre); let m; try { m = JSON.parse(s); } catch { return; }
+    const now = performance.now(), measuring = st.t0 && now > st.t0;
+    if (measuring) st.recv++;
+    if (m.t === "ping") { stage.publish(T.to(id), { t: "pong", ts: m.ts, st: now }); eng.report(id, { seq: m.seq }, now); if (measuring) st.recvPing++; }
+    else if (m.t === "s") {
+      eng.report(id, m, now);
+      if (measuring) { st.recvS++; const sk = skewOf.get(id); if (sk != null && m.ts) st.lags.push(now - (m.ts - sk)); }
+    }
+  };
+  const hb = () => stage.publish(T.stage, { t: "hb", st: performance.now(), ep: epoch, per: period, s: "play", L: 0, Ln: [], p: 0, sc: 0, c: null, win: 90, tol: 0.25, bp: 1, n: 0 });
+  setInterval(hb, 1000); hb();
+
+  // connect the phones, a few at a time (a room fills over a minute, not all in one instant)
+  const nSync = Math.round(N * SYNC);
+  for (let i = 0; i < N; i++) {
+    const p = new RelayPhone({ room, synced: i < nSync, phase: Math.random(), tempoErr: i < nSync ? 0 : (Math.random() - 0.5) * 0.15,
+      jitterMs: 40, skewMs: (Math.random() - 0.5) * 40000, sendMs: SEND });
+    skewOf.set(p.id, p.o.skewMs);
+    phones.push(p);
+    const tc = performance.now();
+    p.start().then(() => { st.connected++; st.connectMs.push(performance.now() - tc); }, () => st.connectFail++);
+    await new Promise((r) => setTimeout(r, GAP));
+    if (i % 10 === 9) show({ phase: "connecting", connected: st.connected, of: N });
+  }
+  const tStart = performance.now();
+  st.t0 = tStart + WARM * 1000;
+  let lastRecv = 0;
+  const iv = setInterval(() => {
+    const now = performance.now(), a = eng.analyse(now);
+    if (now > st.t0) { st.scores.push(a.score); st.inSync.push(a.inSync); }
+    show({ phase: now > st.t0 ? "measuring" : "warming up", t: Math.round((now - tStart) / 1000), connected: st.connected, alive: a.alive, inSync: a.inSync, score: +a.score.toFixed(2) });
+  }, 500);
+  const rateIv = setInterval(() => { st.perSec.push(st.recv - lastRecv); lastRecv = st.recv; }, 1000);
+  await new Promise((r) => setTimeout(r, SECS * 1000));
+  clearInterval(iv); clearInterval(rateIv);
+
+  const measured = (performance.now() - st.t0) / 1000;
+  let sentS = 0, failed = 0, offErr = [];
+  // count batches sent during the measuring window: approximate from per-phone totals scaled; simpler: seq gaps at the stage
+  let lost = 0, got = 0;
+  for (const p of eng.phones.values()) { lost += p.lost; got += p.got; }
+  let retries = 0; for (const p of phones) retries += p.stats.connectFails || 0;
+  for (const p of phones) { sentS += p.stats.sent; failed += p.stats.failed; if (p.offset != null) offErr.push(Math.abs(p.offset - (-p.o.skewMs))); }
+  const a = eng.analyse(performance.now());
+  const res = {
+    phase: "done", phones: N, syncedShare: SYNC, sendMs: SEND, connected: st.connected, connectFailed: st.connectFail, connectRetries: retries, joinGapMs: GAP, connectMs: { p50: pct(st.connectMs, 0.5), p95: pct(st.connectMs, 0.95), max: pct(st.connectMs, 1) },
+    heardByStage: a.joined, alive: a.alive,
+    msgsPerSecIntoStage: +(st.recv / measured).toFixed(1), peakPerSec: Math.max(0, ...st.perSec),
+    lostBySeq: lost, receivedBySeq: got, lossPct: +(100 * lost / Math.max(1, lost + got)).toFixed(2),
+    publishRefused: failed,
+    lagMs: { p50: pct(st.lags, 0.5), p95: pct(st.lags, 0.95), max: pct(st.lags, 1) },
+    clockErrMs: { p50: pct(offErr, 0.5), p95: pct(offErr, 0.95), max: pct(offErr, 1), phonesWithClock: offErr.length },
+    score: { mean: +(st.scores.reduce((x, y) => x + y, 0) / Math.max(1, st.scores.length)).toFixed(2), min: +Math.min(...st.scores).toFixed(2), last: +a.score.toFixed(2), expectedAbout: +(SYNC + (1 - SYNC) * 0.36).toFixed(2) },
+    inSyncLast: a.inSync,
+  };
+  phones.forEach((p) => p.stop()); stage.close();
+  show(res);
+})().catch((e) => show({ phase: "error", error: String(e) }));
+</script></body></html>

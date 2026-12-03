@@ -1,6 +1,8 @@
 # Working notes for this repo
 
-Read README.md first: it is the plan. Nothing in `index.html` / `stage.js` / `phone.js` exists yet.
+Read README.md first. Built 3 Dec 2026: shake-on-the-beat sync game (phones detect shakes, shared clock, stage unlocks
+song layers drums → bass → chords → synth → melody → vocals). Tests: `tests/engine-test.html` (headless Chrome),
+`py tests/run_synth.py`, `py tests/e2e.py`, `py tests/run_load.py` (real relay). Use `py` (3.14, has Playwright), not `python`.
 
 ## Context
 - Built for a live party, today (3 Dec 2026), about 10–20 people realistically. It must work in the room. **Robust and

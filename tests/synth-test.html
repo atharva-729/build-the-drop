@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>synth.js tests</title></head>
+<body>
+<pre id="out">running...</pre>
+<script src="../synth.js"></script>
+<script>
+"use strict";
+const out = document.getElementById("out");
+const lines = [];
+let fails = 0;
+const log = (s) => { lines.push(s); out.textContent = lines.join("\n"); };
+const check = (ok, msg) => { if (!ok) fails++; log((ok ? "PASS " : "FAIL ") + msg); };
+
+const SR = 44100, SPB = 0.48, BARS = 8;
+
+function stats(buf, from) {
+  let nan = 0, peak = 0, sum = 0, n = 0;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = Math.floor(from * SR); i < d.length; i++) {
+      const x = d[i];
+      if (!Number.isFinite(x)) { nan++; continue; }
+      const a = Math.abs(x); if (a > peak) peak = a; sum += x * x; n++;
+    }
+  }
+  return { nan, peak, rms: Math.sqrt(sum / Math.max(1, n)) };
+}
+
+async function render(layers, opts = {}) {
+  const secs = BARS * 4 * SPB + 0.5;
+  const oc = new OfflineAudioContext(2, Math.ceil(secs * SR), SR);
+  const beat = DemoBeat.create(oc, oc.destination);
+  beat.setBeat(SPB);
+  if (opts.solo != null) beat._solo = opts.solo;
+  if (opts.click === false) beat.setClick(false);
+  beat.setLayers(layers);
+  beat.start(0.05, { timer: false });
+  beat._scheduleUntil(BARS * 4 * SPB + 0.05);
+  if (opts.hit) { /* hit() uses ctx.currentTime (0) in offline mode */ beat.hit(); }
+  const buf = await oc.startRendering();
+  return { buf, st: stats(buf, 4 * SPB) };   // skip the first bar (fade-in)
+}
+
+function wav(buf, seconds) {   // 16-bit stereo WAV as a data URL-able Blob
+  const n = Math.min(buf.length, Math.floor(seconds * SR)), ch = buf.numberOfChannels;
+  const ab = new ArrayBuffer(44 + n * ch * 2), v = new DataView(ab);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * ch * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, SR, true);
+  v.setUint32(28, SR * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * ch * 2, true);
+  const d = []; for (let c = 0; c < ch; c++) d.push(buf.getChannelData(c));
+  let o = 44; for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { v.setInt16(o, Math.max(-1, Math.min(1, d[c][i])) * 32767, true); o += 2; }
+  return new Uint8Array(ab);
+}
+
+(async () => {
+  try {
+    check(Array.isArray(DemoBeat.LAYERS) && DemoBeat.LAYERS.join() === "drums,bass,chords,synth,melody,vocals", "LAYERS order");
+
+    // Layers 0..6 cumulatively
+    const rms = [];
+    let full = null;
+    for (let n = 0; n <= 6; n++) {
+      const { buf, st } = await render(n);
+      if (n === 6) full = buf;
+      rms.push(st.rms);
+      check(st.nan === 0, `layers=${n}: no NaN (${st.nan})`);
+      check(st.peak < 1.0, `layers=${n}: peak ${st.peak.toFixed(3)} < 1.0, rms ${st.rms.toFixed(4)}`);
+    }
+    for (let n = 1; n <= 6; n++) check(rms[n] > rms[n - 1], `rms rises ${n - 1}->${n}: ${rms[n - 1].toFixed(4)} -> ${rms[n].toFixed(4)}`);
+
+    // Each layer alone (click off)
+    for (let i = 0; i < 6; i++) {
+      const { st } = await render(6, { solo: i, click: false });
+      check(st.nan === 0 && st.rms > 0.005, `solo ${DemoBeat.LAYERS[i]}: rms ${st.rms.toFixed(4)} peak ${st.peak.toFixed(3)}`);
+    }
+    { const { st } = await render(0, { click: false }); check(st.rms < 1e-4, `layers=0, click off: silent (rms ${st.rms.toExponential(2)})`); }
+    { const { st } = await render(0); check(st.rms > 0.002, `click alone audible (rms ${st.rms.toFixed(4)})`); }
+    { const { st } = await render(6, { hit: true }); check(st.nan === 0 && st.peak < 1, `full mix + hit: peak ${st.peak.toFixed(3)}`); }
+
+    // Tempo changes keep grid() consistent
+    {
+      const oc = new OfflineAudioContext(2, SR, SR);
+      const beat = DemoBeat.create(oc, oc.destination);
+      const beats = [];
+      beat.onBeat = (k, t) => beats.push([k, t]);
+      beat.setBeat(0.5); beat.start(0.1, { timer: false });
+      beat._scheduleUntil(2.9);              // a bit past beat 5
+      beat.setBeat(0.4);                      // lands on the next bar line (beat 8)
+      beat._scheduleUntil(8);
+      beat.setBeat(0.7);
+      beat._scheduleUntil(20);
+      let ok = true, maxErr = 0, contiguous = true;
+      for (let i = 0; i < beats.length; i++) {
+        const [k, t] = beats[i];
+        if (i && k !== beats[i - 1][0] + 1) contiguous = false;
+        const g = beat.grid(t + 1e-4), err = Math.abs(g.t0 + k * g.beat - t);
+        maxErr = Math.max(maxErr, err);
+        if (err > 1e-6) ok = false;
+      }
+      check(contiguous && beats[0][0] === 0, `onBeat indices contiguous from 0 (${beats.length} beats)`);
+      check(ok, `grid(t) predicts every beat time (max err ${maxErr.toExponential(2)})`);
+      const gaps = beats.slice(1).map((b, i) => +(b[1] - beats[i][1]).toFixed(6));
+      const firstChange = gaps.findIndex((d) => Math.abs(d - 0.5) > 1e-6);   // beat index where the new tempo starts
+      check(firstChange === 8, `tempo change lands on a bar line (beat ${firstChange})`);
+      const second = gaps.findIndex((d, i) => i >= firstChange && Math.abs(d - 0.4) > 1e-6);
+      check(second % 4 === 0 && Math.abs(gaps[second] - 0.7) < 1e-6, `second change on a bar line (beat ${second}), new gap ${gaps[second]}`);
+      const g = beat.grid(19);
+      check(Math.abs(g.beat - 0.7) < 1e-9, `grid(late).beat = ${g.beat}`);
+      beat.setBeat(NaN); beat.setBeat("x"); beat.setLayers(-3); beat.setLayers(99); beat.setLayers(NaN);
+      check(beat.layers === 0, "bad inputs ignored / clamped");
+      beat.stop(); beat.stop();
+      check(!beat.running, "stop() twice is safe");
+    }
+
+    // Live start/stop on a real AudioContext (may be suspended headless; only checks it does not throw)
+    try {
+      const ac = new AudioContext();
+      const b = DemoBeat.create(ac, ac.destination);
+      const got = [];
+      b.onBeat = (k, t) => got.push([k, t, ac.currentTime]);
+      b.start(ac.currentTime + 0.05); b.setLayers(6); b.setClick(false); b.hit(); b.setBeat(0.6);
+      await new Promise((r) => setTimeout(r, 1500));
+      b.setLayers(2);
+      await new Promise((r) => setTimeout(r, 300));
+      b.stop(); b.destroy(); ac.close();
+      check(true, "live AudioContext start/setLayers/hit/stop: no exceptions");
+      if (ac.state !== "suspended" && got.length) {
+        const ahead = got.every(([, t, now]) => t >= now - 0.001 && t - now < 0.3);
+        check(got.length >= 2 && got[0][0] === 0 && ahead, `live timer scheduler: ${got.length} beats, scheduled slightly ahead of time`);
+      } else log("SKIP live timer check (AudioContext suspended, state=" + ac.state + ")");
+    } catch (e) { check(false, "live AudioContext: " + e); }
+
+    if (full) window.__wav = wav(full, 20);
+    log(fails ? `\n${fails} FAILED` : "\nALL PASS");
+  } catch (e) {
+    log("FAIL exception: " + (e && e.stack || e));
+  }
+  out.dataset.done = "1";
+})();
+</script>
+</body></html>

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build the Drop · fake phones</title>
+<link rel="stylesheet" href="../phone.css">
+</head><body>
+<h1>Fake phones</h1>
+<div class="sub">Simulated phones that join a real stage's room over the public relay, shake on its beat and report like real
+  phones. For testing the room with many people. <code>?r=ROOM&amp;n=20&amp;sync=0.8</code> starts straight away.</div>
+<div class="card">
+  <label class="lbl">Room code</label><input type="text" id="room" placeholder="ABCDE">
+  <label class="lbl">Phones <b id="vn"></b></label><input type="range" id="n" min="1" max="150" value="20">
+  <label class="lbl">Of them in sync <b id="vs"></b></label><input type="range" id="s" min="0" max="1" step="0.05" value="0.8">
+  <label class="lbl">Timing wobble ± <b id="vj"></b></label><input type="range" id="j" min="0" max="150" step="5" value="40">
+  <label class="lbl">Join over (seconds, late joiners) <b id="vl"></b></label><input type="range" id="late" min="0" max="60" value="5">
+  <div class="row"><button class="primary" id="go">Start</button><button id="stop">Stop all</button></div>
+</div>
+<div class="card small" id="st">idle</div>
+<script src="../config.js"></script>
+<script src="../relay.js"></script>
+<script src="../sync.js"></script>
+<script src="fakephone.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id), q = new URLSearchParams(location.search);
+let phones = [], timers = [];
+const lbl = () => { $("vn").textContent = $("n").value; $("vs").textContent = Math.round($("s").value * 100) + "%"; $("vj").textContent = $("j").value + " ms"; $("vl").textContent = $("late").value + " s"; };
+["n", "s", "j", "late"].forEach((id) => $(id).oninput = lbl);
+if (q.get("r")) $("room").value = q.get("r"); if (q.get("n")) $("n").value = q.get("n"); if (q.get("sync")) $("s").value = q.get("sync");
+lbl();
+function stop() { timers.forEach(clearTimeout); timers = []; phones.forEach((p) => p.stop()); phones = []; }
+function start() {
+  stop();
+  const room = Relay.cleanRoom($("room").value); if (!room) { alert("Room code?"); return; }
+  const n = +$("n").value, nSync = Math.round(n * +$("s").value), late = +$("late").value * 1000;
+  for (let i = 0; i < n; i++) {
+    timers.push(setTimeout(() => {
+      const p = new RelayPhone({ room, broker: +(q.get("b") || 0), synced: i < nSync, phase: Math.random(), tempoErr: i < nSync ? 0 : (Math.random() - 0.5) * 0.15,
+        jitterMs: +$("j").value, skewMs: (Math.random() - 0.5) * 20000 });
+      phones.push(p); p.start();
+    }, (late * i) / n + Math.random() * 50));
+  }
+}
+$("go").onclick = start; $("stop").onclick = stop;
+setInterval(() => {
+  const on = phones.filter((p) => p.c && p.c.open).length, clk = phones.filter((p) => p.offset != null).length;
+  const sent = phones.reduce((a, p) => a + p.stats.sent, 0), rtts = phones.map((p) => p.stats.rtt).filter((x) => x != null).sort((a, b) => a - b);
+  $("st").textContent = `${phones.length} started · ${on} connected · ${clk} clock-synced · ${sent} batches sent · round trip median ${rtts.length ? Math.round(rtts[rtts.length >> 1]) : "–"} ms`;
+}, 500);
+if (q.get("r") && q.get("n")) start();
+</script>
+</body></html>

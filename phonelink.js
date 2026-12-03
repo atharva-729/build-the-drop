@@ -1,42 +1,61 @@
-// The phone's side of the relay, shared by flute.html and theremin.html.
-// Reads ?r=ROOM&b=BROKER&n=NAME from the page address (the stage's QR code fills these in), connects, keeps
-// reconnecting, measures the round trip to the stage every 2 s, and says goodbye when the page closes.
-// With no room in the address the phone is on its own ("solo") and nothing is sent.
+// The phone's side of the relay (adapted from desk-band).
+// Reads ?r=ROOM&b=BROKER from the page address (the stage's QR code fills these in), connects, keeps reconnecting,
+// and keeps a clock offset to the stage: ping {ts} -> pong {ts, st}; offset = st - (ts + now) / 2, taken from the
+// fastest of the recent round trips (the least affected by delays). With it, shake times go out on the stage's clock,
+// so phones on Wi-Fi and on mobile data can be compared fairly.
 (function (root) {
   "use strict";
   const R = root.Relay;
 
-  function PhoneLink(instrument) {
+  function PhoneLink() {
     const q = new URLSearchParams(location.search);
-    this.instrument = instrument;
     this.room = R.cleanRoom(q.get("r"));
     this.b = Math.max(0, Math.min(R.BROKERS.length - 1, +q.get("b") || 0));
     let name = q.get("n");
-    try { if (name == null) name = localStorage.getItem("pb.name"); } catch {}
+    try { if (name == null) name = localStorage.getItem("btd.name"); } catch {}
     this.name = String(name || "").trim().slice(0, 24);
-    try { this.id = sessionStorage.getItem("pb.id"); if (!this.id) { this.id = R.newId(); sessionStorage.setItem("pb.id", this.id); } }
+    try { this.id = sessionStorage.getItem("btd.id"); if (!this.id) { this.id = R.newId(); sessionStorage.setItem("btd.id", this.id); } }
     catch { this.id = R.newId(); }
-    this.c = null; this.seq = 0; this.rtt = null; this.stageAt = 0; this.tries = 0; this.sent = []; this.closed = false;
+    this.c = null; this.seq = 0; this.rtt = null; this.stageAt = 0; this.tries = 0; this.closed = false;
+    this.samples = []; this.offset = null;   // stage ms - phone ms
+    this.hb = null; this.onstage = null;     // latest stage heartbeat, callback(msg)
+    this.pings = 0;
     if (!this.room) return;
     this.T = R.topics(this.room);
     this._connect();
-    this.pinger = setInterval(() => this.send({ t: "ping", ts: Math.round(performance.now()) }), 2000);
-    const bye = () => this.bye();
-    window.addEventListener("pagehide", bye);
+    const tick = () => {                     // fast pings at first to get the clock, then every 3 s
+      this.ping();
+      this.pt = setTimeout(tick, this.pings < 10 ? 350 : 3000);
+    };
+    this.pt = setTimeout(tick, 300);
+    window.addEventListener("pagehide", () => this.bye());
   }
   PhoneLink.prototype._connect = function () {
     if (this.closed) return;
     const b = R.BROKERS[this.b];
-    const c = new R.Mqtt(b.url, { will: { topic: this.T.phone(this.id), payload: JSON.stringify({ t: "bye" }) } });
+    const c = new R.Mqtt(b.url, { timeoutMs: 10000, will: { topic: this.T.phone(this.id), payload: JSON.stringify({ t: "bye" }) } });
     c.connect().then(() => {
       this.c = c; this.tries = 0;
       c.subscribe(this.T.stage); c.subscribe(this.T.to(this.id));
       c.onmessage = (topic, s) => {
         let m; try { m = JSON.parse(s); } catch { return; }
-        if (topic === this.T.stage && m.t === "hello") this.stageAt = performance.now();
-        if (m.t === "pong" && m.ts != null) { this.rtt = Math.round(performance.now() - m.ts); this.stageAt = performance.now(); }
+        const now = performance.now();
+        if (m.t === "pong" && m.ts != null) {
+          const rtt = now - m.ts; this.rtt = Math.round(rtt); this.stageAt = now;
+          if (m.st != null && rtt >= 0 && rtt < 5000) {
+            this.samples.push({ rtt, off: m.st - (m.ts + now) / 2, at: now });
+            if (this.samples.length > 12) this.samples.shift();
+            let best = this.samples[0]; for (const x of this.samples) if (x.rtt < best.rtt) best = x;
+            this.offset = best.off;
+          }
+        } else if (topic === this.T.stage) {
+          this.stageAt = now;
+          if (m.t === "hb") { this.hb = m; this.hbAt = now; }
+          if (this.onstage) this.onstage(m);
+        }
       };
       c.onclose = () => { this.c = null; this._retry(); };
+      this.ping();
     }).catch(() => this._retry());
   };
   PhoneLink.prototype._retry = function () {
@@ -44,29 +63,25 @@
     const ms = Math.min(8000, 1000 * Math.pow(2, this.tries++));
     clearTimeout(this.rt); this.rt = setTimeout(() => this._connect(), ms);
   };
-  // msg: any object. Adds who and what this phone is. Returns false if it couldn't go (not connected, link backed up).
+  PhoneLink.prototype.ping = function () { if (this.send({ t: "ping", ts: performance.now() })) this.pings++; };
+  // msg: any object. Adds the name and a sequence number. Returns false if it couldn't go.
   PhoneLink.prototype.send = function (msg) {
     if (!this.c || !this.c.open) return false;
-    msg.i = this.instrument; msg.n = this.name; msg.seq = ++this.seq;
-    const ok = this.c.publish(this.T.phone(this.id), msg);
-    if (ok) { const now = performance.now(); this.sent.push(now); while (this.sent[0] < now - 1000) this.sent.shift(); }
-    return ok;
+    if (this.name) msg.n = this.name;
+    msg.seq = ++this.seq;
+    return this.c.publish(this.T.phone(this.id), msg);
   };
-  PhoneLink.prototype.bye = function () {
-    if (this.c && this.c.open) { this.c.publish(this.T.phone(this.id), { t: "bye" }); }
-  };
-  PhoneLink.prototype.close = function () {
-    this.bye(); this.closed = true; clearInterval(this.pinger); clearTimeout(this.rt);
-    if (this.c) this.c.close();
-  };
+  PhoneLink.prototype.setName = function (n) { this.name = String(n || "").trim().slice(0, 24); try { localStorage.setItem("btd.name", this.name); } catch {} };
+  PhoneLink.prototype.bye = function () { if (this.c && this.c.open) this.c.publish(this.T.phone(this.id), { t: "bye" }); };
+  PhoneLink.prototype.toStage = function (phoneMs) { return this.offset == null ? null : phoneMs + this.offset; };
+  PhoneLink.prototype.toPhone = function (stageMs) { return this.offset == null ? null : stageMs - this.offset; };
   // -> { state: "solo" | "connecting" | "nostage" | "ok", text }
   PhoneLink.prototype.status = function () {
-    if (!this.room) return { state: "solo", text: "On its own (no stage)" };
+    if (!this.room) return { state: "solo", text: "Practice mode (no room)" };
     if (!this.c || !this.c.open) return { state: "connecting", text: `Connecting to room ${this.room}…` };
-    if (performance.now() - this.stageAt > 4000) return { state: "nostage", text: `Room ${this.room}: no stage is listening. Is the stage page open on the laptop?` };
-    return { state: "ok", text: `Playing on the stage · room ${this.room}` + (this.rtt == null ? "" : ` · lag about ${Math.round(this.rtt / 2)} ms`) };
+    if (performance.now() - this.stageAt > 5000) return { state: "nostage", text: `Room ${this.room}: waiting for the big screen…` };
+    return { state: "ok", text: `Connected · room ${this.room}` + (this.rtt == null ? "" : ` · ${this.rtt} ms`) };
   };
-  PhoneLink.prototype.rate = function () { const now = performance.now(); while (this.sent.length && this.sent[0] < now - 1000) this.sent.shift(); return this.sent.length; };
 
   root.PhoneLink = PhoneLink;
 })(typeof window !== "undefined" ? window : globalThis);

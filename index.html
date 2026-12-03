@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c12">
+<link rel="icon" href="data:,">
+<title>Build the Drop</title>
+<script>
+  // One page, one address: with ?r=ROOM (or ?phone) it's the phone; otherwise it's the big screen.
+  (function () { var q = new URLSearchParams(location.search); document.documentElement.className = (q.has("r") || q.has("phone")) ? "is-phone" : "is-stage"; })();
+</script>
+<link rel="stylesheet" href="phone.css">
+<link rel="stylesheet" href="stage.css">
+</head>
+<body>
+
+<!-- ================================================= STAGE (laptop + projector) ================================= -->
+<main id="stage">
+  <canvas id="viz"></canvas>
+  <header class="s-title">
+    <h1>Build the Drop</h1>
+    <div class="s-sub" id="sSub">Scan · tap Start · shake your phone like a salt shaker, <b>on the beat, together</b></div>
+  </header>
+
+  <aside class="s-join" id="sJoin">
+    <div id="qr" class="qr"></div>
+    <div class="s-code">Room <b id="code">…</b></div>
+    <div class="s-count"><b id="cJoined">0</b> joined · <b id="cShaking">0</b> shaking</div>
+    <div class="s-url" id="joinUrl"></div>
+  </aside>
+
+  <div class="s-center">
+    <div class="s-big" id="bigPct">–</div>
+    <div class="s-biglbl">in sync</div>
+  </div>
+  <div class="s-msgwrap">
+    <div class="s-msg" id="bigMsg">Press <b>Start sound</b> (host panel, or the H key)</div>
+  </div>
+
+  <footer class="s-layers" id="layers"></footer>
+  <div class="s-flash" id="flash"></div>
+  <div class="s-banner" id="banner"></div>
+
+  <button class="s-gear" id="gear" title="Host panel (H)">⚙</button>
+  <section class="s-host open" id="host">
+    <div class="h-row"><b>Host</b><span class="small" id="relayPill">relay: connecting…</span></div>
+    <div class="h-row">
+      <button class="primary" id="bStart">Start sound</button>
+      <button id="bGo" disabled>Go!</button>
+    </div>
+    <div class="h-row">
+      <button id="bBack" title="Remove a layer (B)">◀ Layer</button>
+      <button class="warn" id="bNext" title="Force the next layer (N)">Force next ▶</button>
+    </div>
+    <div class="h-row">
+      <button id="bReset" title="Back to the lobby, layers cleared (R)">Reset</button>
+      <button id="bFade">Fade out</button>
+    </div>
+    <label class="h-lbl">Song <select id="song"></select></label>
+    <div class="small" id="songNote"></div>
+
+    <label class="h-lbl">Shake every <b id="vEvery"></b>
+      <input type="range" id="every" min="0.25" max="1.2" step="0.01"></label>
+    <label class="h-lbl">Room in sync needed <b id="vShare"></b>
+      <input type="range" id="share" min="0.1" max="1" step="0.05"></label>
+    <label class="h-lbl">Sync window ± <b id="vWin"></b>
+      <input type="range" id="win" min="30" max="250" step="5"></label>
+    <label class="h-lbl">Tempo tolerance ± <b id="vTol"></b>
+      <input type="range" id="tol" min="0.1" max="0.5" step="0.05"></label>
+    <label class="h-lbl">Hold to unlock <b id="vHold"></b>
+      <input type="range" id="hold" min="2" max="15" step="0.5"></label>
+    <label class="h-lbl">When sync breaks, drain <b id="vDrain"></b>
+      <input type="range" id="drain" min="0" max="3" step="0.25"></label>
+    <div class="h-row h-checks">
+      <label><input type="checkbox" id="pulse"> Phones flash the beat</label>
+      <label><input type="checkbox" id="click"> Click</label>
+    </div>
+
+    <details class="h-fake">
+      <summary>Fake room (testing, or a manual way out)</summary>
+      <label class="h-lbl">Fake phones <b id="vFakeN"></b><input type="range" id="fakeN" min="0" max="120" step="1" value="0"></label>
+      <label class="h-lbl">Of them in sync <b id="vFakeS"></b><input type="range" id="fakeS" min="0" max="1" step="0.05" value="0.8"></label>
+      <label class="h-lbl">Timing wobble ± <b id="vFakeJ"></b><input type="range" id="fakeJ" min="0" max="150" step="5" value="40"></label>
+    </details>
+
+    <div class="h-stats small" id="stats"></div>
+    <div class="small">Keys: H panel · N next · B back · G go · R reset · F full screen</div>
+  </section>
+  <div class="ver" id="sVer"></div>
+</main>
+
+<!-- ================================================= PHONE ====================================================== -->
+<main id="phone">
+  <div class="link" id="pLink"><i></i><span id="pLinkText">…</span></div>
+  <h1>Build the Drop</h1>
+  <div class="sub">Shake like a salt shaker, <b>on the beat</b>, together with the room.</div>
+
+  <div class="p-stage" id="pStage">
+    <div class="p-ring" id="pRing"></div>
+    <div class="p-dot" id="pDot"></div>
+    <div class="p-word" id="pWord">Tap Start</div>
+  </div>
+  <div class="p-hint" id="pHint">&nbsp;</div>
+  <div class="p-layers" id="pLayers"></div>
+
+  <div class="card small p-practice hidden" id="pPractice">
+    <div class="lbl">Practice (no room)</div>
+    <label>Shake every <b id="pEveryV"></b><input type="range" id="pEvery" min="0.25" max="1.2" step="0.01" value="0.5"></label>
+  </div>
+  <details class="small p-details"><summary>Details</summary><div id="pDebug"></div></details>
+  <div class="ver" id="pVer"></div>
+
+  <div class="p-over" id="pStart">
+    <h1>Build the Drop</h1>
+    <p>Shake your phone like a salt shaker, on the beat. When the room is in sync, the song grows.</p>
+    <button class="primary" id="pGo">Start</button>
+    <p class="small">Uses the motion sensor only (no camera, no microphone). Keep this screen open.</p>
+  </div>
+  <div class="p-over hidden" id="pResume">
+    <h1>Tap to resume</h1>
+    <p id="pResumeWhy">The motion sensor stopped. Tap to turn it back on.</p>
+    <button class="primary" id="pResumeBtn">Resume</button>
+  </div>
+</main>
+
+<script src="config.js"></script>
+<script src="relay.js"></script>
+<script src="shake.js"></script>
+<script src="sync.js"></script>
+<script src="songs.js"></script>
+<script src="synth.js"></script>
+<script src="audio.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="phonelink.js"></script>
+<script src="stage.js"></script>
+<script src="phone.js"></script>
+</body>
+</html>

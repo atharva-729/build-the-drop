@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>engine test</title></head>
+<body><pre id="out">running…</pre>
+<script src="../config.js"></script>
+<script src="../shake.js"></script>
+<script src="../sync.js"></script>
+<script>
+"use strict";
+const out = [], fails = [];
+const ok = (cond, msg) => { out.push((cond ? "PASS " : "FAIL ") + msg); if (!cond) fails.push(msg); };
+const TAU = Math.PI * 2;
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v); };
+
+// a random rotation (phone held any way)
+function randRot() {
+  const a = rnd() * TAU, b = Math.acos(2 * rnd() - 1), c = rnd() * TAU;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cc = Math.cos(c), sc = Math.sin(c);
+  return [[ca * cc - sa * cb * sc, -ca * sc - sa * cb * cc, sa * sb], [sa * cc + ca * cb * sc, -sa * sc + ca * cb * cc, -ca * sb], [sb * sc, sb * cc, cb]];
+}
+const mulT = (R, v) => [R[0][0] * v[0] + R[1][0] * v[1] + R[2][0] * v[2], R[0][1] * v[0] + R[1][1] * v[1] + R[2][1] * v[2], R[0][2] * v[0] + R[1][2] * v[1] + R[2][2] * v[2]];
+
+// Simulate a salt-shaker motion in the world frame: a soft swing plus a sharp stop at the bottom of each stroke.
+// period ms, peak m/s², dir "v" (vertical) or "h" (sideways). Returns detected hit times and the true bottom times.
+function simulate({ period = 500, peak = 18, dir = "v", seconds = 10, rate = 60, noise = 0.6, phaseMs = 0, R = randRot(), jitter = 0 }) {
+  const d = new ShakeDetector(); d.targetMs = 500;
+  const hits = []; d.onhit = (t) => hits.push(t);
+  const bottoms = [];
+  let tb = 1000 + phaseMs; while (tb < seconds * 1000) { bottoms.push(tb); tb += period + gauss() * jitter; }
+  for (let t = 0; t < seconds * 1000; t += 1000 / rate) {
+    let a = 0;
+    if (t > 800) {
+      a = 0.35 * peak * Math.cos(TAU * (t - bottoms[0]) / period);             // swing (+ at the bottom)
+      for (const b of bottoms) { const x = (t - b) / 28; if (Math.abs(x) < 4) a += peak * Math.exp(-x * x); }   // the stop
+    }
+    const w = dir === "v" ? [0, 0, 9.81 + a] : [a, 0, 9.81];
+    const s = mulT(R, w);
+    d.feed(t, s[0] + gauss() * noise, s[1] + gauss() * noise, s[2] + gauss() * noise);
+  }
+  return { hits, bottoms, d };
+}
+function matchErr(hits, bottoms) {   // mean |hit - nearest bottom|, and count matched
+  let n = 0, e = 0;
+  for (const h of hits) { let m = 1e9; for (const b of bottoms) m = Math.min(m, Math.abs(h - b)); if (m < 120) { n++; e += m; } }
+  return { n, err: n ? e / n : 1e9 };
+}
+
+// ---------- shake detector ----------
+for (let k = 0; k < 6; k++) {
+  const r = simulate({ seconds: 10 });
+  const want = r.bottoms.filter((b) => b > 1500).length, got = r.hits.filter((h) => h > 1500).length;
+  const m = matchErr(r.hits, r.bottoms);
+  ok(Math.abs(got - want) <= 1 && m.err < 40, `vertical shake, random grip #${k}: ${got} hits for ${want} shakes, timing error ${m.err.toFixed(0)} ms, mode ${r.d.mode}`);
+}
+{
+  const r = simulate({ seconds: 10, dir: "h" });
+  const want = r.bottoms.filter((b) => b > 1500).length, got = r.hits.filter((h) => h > 1500).length;
+  ok(Math.abs(got - want) <= 2, `sideways shake: ${got} hits for ${want} shakes (mode ${r.d.mode})`);
+}
+{
+  const r = simulate({ seconds: 10, peak: 9, noise: 0.4 });
+  const want = r.bottoms.filter((b) => b > 1500).length, got = r.hits.filter((h) => h > 2000).length;
+  ok(got >= want - 3, `gentle shaker (9 m/s²): ${got} hits for ~${want}`);
+}
+{
+  const r = simulate({ seconds: 8, period: 300 });
+  const want = r.bottoms.filter((b) => b > 1500).length, got = r.hits.filter((h) => h > 1500).length;
+  const med = medianInterval(r.hits.filter((h) => h > 1500), 6);
+  ok(got >= want * 0.6 && med < 0.8 * 500, `fast shaking every 300 ms (target 500) reads as too fast: ${got} hits for ${want}, median gap ${med && med.toFixed(0)} ms`);
+}
+{
+  const r = simulate({ seconds: 8, period: 900 });
+  const want = r.bottoms.filter((b) => b > 1500).length, got = r.hits.filter((h) => h > 1500).length;
+  ok(Math.abs(got - want) <= 1, `slow shaking every 900 ms: ${got} hits for ${want}`);
+}
+{
+  const d = new ShakeDetector(); let n = 0; d.onhit = () => n++;
+  const R = randRot();
+  for (let t = 0; t < 10000; t += 16.7) { const s = mulT(R, [0, 0, 9.81]); d.feed(t, s[0] + gauss() * 0.5, s[1] + gauss() * 0.5, s[2] + gauss() * 0.5); }
+  ok(n === 0, `phone lying still: ${n} hits`);
+}
+{
+  // walking around with the phone: slow sways ~1.5 m/s² should not count
+  const d = new ShakeDetector(); let n = 0; d.onhit = () => n++;
+  const R = randRot();
+  for (let t = 0; t < 10000; t += 16.7) { const a = 2.5 * Math.sin(TAU * t / 550); const s = mulT(R, [a * 0.5, 0, 9.81 + a]); d.feed(t, s[0] + gauss() * 0.4, s[1] + gauss() * 0.4, s[2] + gauss() * 0.4); }
+  ok(n <= 2, `walking sway: ${n} hits`);
+}
+{
+  // two people holding phones in different ways, shaking together: their hits should line up (same point in the shake)
+  const a = simulate({ seconds: 10, phaseMs: 0 }), b = simulate({ seconds: 10, phaseMs: 0 });
+  const ma = matchErr(a.hits, a.bottoms), mb = matchErr(b.hits, b.bottoms);
+  ok(ma.err < 40 && mb.err < 40, `two grips, same timing: errors ${ma.err.toFixed(0)} / ${mb.err.toFixed(0)} ms`);
+}
+
+// ---------- sync engine ----------
+function room({ n = 20, synced = 0.8, idle = 0, jitter = 40, seconds = 8, period = 500, offsets = 0 }) {
+  const eng = new SyncEngine({ shakeEvery: period / 1000 }); eng.setGrid(0, period);
+  const fakes = [];
+  for (let i = 0; i < n; i++) {
+    const isIdle = i < idle, isSync = !isIdle && i < idle + Math.round((n - idle) * synced);
+    fakes.push(new FakePhone({ synced: isSync, idle: isIdle, jitterMs: jitter, phase: isSync ? 0.1 : rnd(), tempoErr: isSync ? 0 : (rnd() - 0.5) * 0.12 }));
+  }
+  let last;
+  for (let t = 0; t < seconds * 1000; t += 500) {
+    fakes.forEach((f, i) => {
+      const off = offsets ? gauss() * offsets : 0;   // clock-offset error per message
+      eng.report("p" + i, { h: f.hitsBetween(t, t + 500, 0, period).map((x) => x + off), e: 0.5, seq: t / 500 + 1 }, t + 500);
+    });
+    last = eng.analyse(t + 500);
+  }
+  return { eng, a: last };
+}
+{
+  const { a } = room({ n: 20, synced: 1 });
+  ok(a.score >= 0.9, `20 phones all in sync: score ${a.score.toFixed(2)} (${a.inSync}/${a.alive}), R ${a.R.toFixed(2)}`);
+}
+{
+  const { a } = room({ n: 20, synced: 0 });
+  ok(a.score < 0.6, `20 phones shaking at random phases stay under the default 60% bar: score ${a.score.toFixed(2)} (${a.inSync}/${a.alive})`);
+}
+{
+  const { a } = room({ n: 50, synced: 0.7 });
+  ok(a.score >= 0.65 && a.score <= 0.92, `50 phones (random ones can land in the window by chance), 70% in sync: score ${a.score.toFixed(2)}`);
+}
+{
+  const { a } = room({ n: 100, synced: 0.8, idle: 10 });
+  ok(a.score >= 0.65 && a.score <= 0.88, `100 phones, 10 idle, 80% of the rest in sync: score ${a.score.toFixed(2)} (${a.inSync}/${a.alive})`);
+}
+{
+  const { a } = room({ n: 20, synced: 1, jitter: 60, offsets: 30 });
+  ok(a.score >= 0.7, `20 in sync with 60 ms human jitter + 30 ms clock error: score ${a.score.toFixed(2)}`);
+}
+{
+  const { a } = room({ n: 1, synced: 1 });
+  ok(a.score === 1, `one phone shaking on tempo (testing alone): score ${a.score}`);
+}
+{
+  // wrong tempo: everyone shaking at double speed
+  const eng = new SyncEngine({ shakeEvery: 0.5 }); eng.setGrid(0, 500);
+  const fakes = Array.from({ length: 10 }, () => new FakePhone({ synced: true, jitterMs: 20 }));
+  let a;
+  for (let t = 0; t < 6000; t += 500) { fakes.forEach((f, i) => eng.report("p" + i, { h: f.hitsBetween(t, t + 500, 0, 250) }, t + 500)); a = eng.analyse(t + 500); }
+  ok(a.score === 0, `10 phones in sync but at double speed: score ${a.score} (not on tempo)`);
+}
+{
+  // progression: in sync for holdSec unlocks a layer; 6 layers then complete
+  const eng = new SyncEngine({ shakeEvery: 0.5, holdSec: 5 }); eng.setGrid(0, 500); eng.running = true;
+  const fakes = Array.from({ length: 10 }, () => new FakePhone({ synced: true, jitterMs: 30 }));
+  const unlockAt = [];
+  eng.onlayer = (n) => unlockAt.push(n);
+  let t = 0;
+  for (; t < 60000 && !eng.complete; t += 100) {
+    if (t % 500 === 0) fakes.forEach((f, i) => eng.report("p" + i, { h: f.hitsBetween(t, t + 500, 0, 500) }, t + 100));
+    eng.analyse(t + 100); eng.step(0.1);
+  }
+  ok(eng.complete && unlockAt.length === 6, `in-sync room completes 6 layers: ${unlockAt.join(",")} by ${(t / 1000).toFixed(1)} s`);
+  ok(t > 30000 && t < 40000, `... taking about 6 × 5 s plus warm-up (${(t / 1000).toFixed(1)} s)`);
+}
+{
+  // drain: sync breaks halfway, progress drains at half speed
+  const eng = new SyncEngine({ holdSec: 6, drain: 0.5 }); eng.running = true;
+  eng.last = { inZone: true }; for (let i = 0; i < 30; i++) eng.step(0.1);
+  const h1 = eng.hold; eng.last = { inZone: false }; for (let i = 0; i < 20; i++) eng.step(0.1);
+  ok(Math.abs(h1 - 3) < 0.01 && Math.abs(eng.hold - 2) < 0.01, `drain: 3 s banked, 2 s out of sync -> ${eng.hold.toFixed(2)} s left`);
+}
+{
+  // lobby: nothing unlocks before Go
+  const eng = new SyncEngine({ holdSec: 1 }); eng.last = { inZone: true };
+  for (let i = 0; i < 50; i++) eng.step(0.1);
+  ok(eng.layers === 0, `lobby: no layers before Go (${eng.layers})`);
+}
+{
+  // a phone that leaves stops counting after aliveMs, gone after goneMs
+  const eng = new SyncEngine({ aliveMs: 6000, goneMs: 30000 });
+  eng.report("a", { h: [] }, 0); eng.report("b", { h: [] }, 0);
+  eng.report("a", { h: [] }, 10000);
+  let a = eng.analyse(10000); ok(a.alive === 1 && a.joined === 2, `quiet phone stops counting: alive ${a.alive} of ${a.joined}`);
+  a = eng.analyse(31000); ok(a.joined === 1, `silent phone forgotten after 30 s: ${a.joined} left`);
+}
+{
+  // lost-message counting from seq
+  const eng = new SyncEngine(); [1, 2, 5, 6].forEach((s) => eng.report("a", { seq: s }, s * 500));
+  ok(eng.phones.get("a").lost === 2, `lost messages counted from seq gaps: ${eng.phones.get("a").lost}`);
+}
+{
+  // analysis speed for 100 phones (it runs 10 times a second)
+  const { eng } = room({ n: 100, synced: 0.6, seconds: 5 });
+  const t0 = performance.now(); for (let i = 0; i < 100; i++) eng.analyse(5000); const ms = (performance.now() - t0) / 100;
+  ok(ms < 8, `analysing 100 phones takes ${ms.toFixed(2)} ms`);
+}
+
+document.getElementById("out").textContent = (fails.length ? `FAILED ${fails.length}\n` : "ALL PASS\n") + out.join("\n");
+</script></body></html>
